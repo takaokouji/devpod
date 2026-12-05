@@ -67,7 +67,8 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version: stable
+          check-latest: true
 
       - name: get operating system lowercase
         id: os
@@ -271,7 +272,8 @@ jobs:
         if: matrix.requires-secret == false || needs.can-read-secret.outputs.secret-set == 'true'
         uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version: stable
+          check-latest: true
 
       - name: get operating system lowercase
         if: matrix.requires-secret == false || needs.can-read-secret.outputs.secret-set == 'true'

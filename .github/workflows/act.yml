@@ -23,7 +23,8 @@ jobs:
       - name: setup Go
         uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version: stable
+          check-latest: true
 
       - name: install task
         run: go install github.com/go-task/task/v3/cmd/task@latest
@@ -97,7 +98,8 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version: stable
+          check-latest: true
 
       - uses: goreleaser/goreleaser-action@v7
         with:

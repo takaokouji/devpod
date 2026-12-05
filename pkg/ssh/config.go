@@ -33,9 +33,11 @@ type SSHConfigParams struct {
 	Workdir              string
 	Command              string
 	GPGAgent             bool
-	DevPodHome           string
-	Provider             string
-	Log                  log.Logger
+	// DisableAgentForwarding writes "ForwardAgent no" instead of "ForwardAgent yes".
+	DisableAgentForwarding bool
+	DevPodHome             string
+	Provider               string
+	Log                    log.Logger
 }
 
 func ConfigureSSHConfig(params SSHConfigParams) error {
@@ -58,6 +60,8 @@ func ConfigureSSHConfig(params SSHConfigParams) error {
 		gpgagent:   params.GPGAgent,
 		devPodHome: params.DevPodHome,
 		provider:   params.Provider,
+
+		disableAgentForwarding: params.DisableAgentForwarding,
 	})
 	if err != nil {
 		return fmt.Errorf("parse ssh config: %w", err)
@@ -83,6 +87,8 @@ type addHostParams struct {
 	gpgagent   bool
 	devPodHome string
 	provider   string
+
+	disableAgentForwarding bool
 }
 
 func addHost(params addHostParams) (string, error) {
@@ -160,9 +166,16 @@ func newSSHConfigBuilder(host string) *sshConfigBuilder {
 	}
 }
 
-func (b *sshConfigBuilder) addSSHOptions(provider string) *sshConfigBuilder {
+func (b *sshConfigBuilder) addSSHOptions(
+	provider string,
+	disableAgentForwarding bool,
+) *sshConfigBuilder {
+	forwardAgent := "  ForwardAgent yes"
+	if disableAgentForwarding {
+		forwardAgent = "  ForwardAgent no"
+	}
 	b.lines = append(b.lines,
-		"  ForwardAgent yes",
+		forwardAgent,
 		"  LogLevel error",
 		"  StrictHostKeyChecking no",
 		"  UserKnownHostsFile /dev/null",
@@ -213,7 +226,7 @@ func buildProxyCommand(execPath string, params addHostParams) string {
 // buildSSHConfigLines creates the SSH config entry lines.
 func buildSSHConfigLines(params addHostParams, proxyCmd string) []string {
 	return newSSHConfigBuilder(params.host).
-		addSSHOptions(params.provider).
+		addSSHOptions(params.provider, params.disableAgentForwarding).
 		addProxyCommand(proxyCmd).
 		addUser(params.user, params.host).
 		build()

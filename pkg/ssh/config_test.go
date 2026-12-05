@@ -646,3 +646,42 @@ func (s *SSHConfigTestSuite) TestConfigureSSHConfig() {
 	assert.Less(s.T(), newStartIdx, firstSectionIdx)
 	assert.Less(s.T(), newStartIdx, existingStartIdx)
 }
+
+func (s *SSHConfigTestSuite) TestConfigureSSHConfigForwardAgent() {
+	for _, tc := range []struct {
+		name    string
+		disable bool
+		want    string
+		notWant string
+	}{
+		{
+			name:    "forwards the agent by default",
+			want:    "  ForwardAgent yes\n",
+			notWant: "ForwardAgent no",
+		},
+		{
+			name:    "does not forward the agent when disabled",
+			disable: true,
+			want:    "  ForwardAgent no\n",
+			notWant: "ForwardAgent yes",
+		},
+	} {
+		s.Run(tc.name, func() {
+			sshConfigFile := filepath.Join(s.T().TempDir(), "config")
+			err := ConfigureSSHConfig(SSHConfigParams{
+				SSHConfigPath:          sshConfigFile,
+				Workspace:              "myworkspace",
+				User:                   "root",
+				Context:                "default",
+				DisableAgentForwarding: tc.disable,
+				Log:                    log.Discard,
+			})
+			s.Require().NoError(err)
+
+			content, err := os.ReadFile(sshConfigFile) // #nosec G304 -- test path from t.TempDir
+			s.Require().NoError(err)
+			s.Contains(string(content), tc.want)
+			s.NotContains(string(content), tc.notWant)
+		})
+	}
+}

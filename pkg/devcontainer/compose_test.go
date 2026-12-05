@@ -358,3 +358,39 @@ func (s *PrepareBuildContextSuite) TestCustomBuildContextEmptyContext() {
 func TestPrepareBuildContextSuite(t *testing.T) {
 	suite.Run(t, new(PrepareBuildContextSuite))
 }
+
+type ComposeDockerfileForFeaturesSuite struct {
+	suite.Suite
+}
+
+const multiStageDockerfile = `FROM debian:bookworm-slim AS base
+RUN echo base
+
+FROM base AS app
+COPY entrypoint.sh /app/entrypoint.sh
+`
+
+func (s *ComposeDockerfileForFeaturesSuite) TestKeepsDockerfileWhenTargetIsSet() {
+	contents, target, err := composeDockerfileForFeatures(multiStageDockerfile, "base")
+	s.Require().NoError(err)
+	s.Equal("base", target)
+	s.Equal(multiStageDockerfile, contents)
+}
+
+func (s *ComposeDockerfileForFeaturesSuite) TestUsesLastStageWithoutTarget() {
+	contents, target, err := composeDockerfileForFeatures(multiStageDockerfile, "")
+	s.Require().NoError(err)
+	s.Equal("app", target)
+	s.Equal(multiStageDockerfile, contents)
+}
+
+func (s *ComposeDockerfileForFeaturesSuite) TestNamesUnnamedLastStage() {
+	contents, target, err := composeDockerfileForFeatures("FROM debian:bookworm-slim\n", "")
+	s.Require().NoError(err)
+	s.Equal(config.DockerfileDefaultTarget, target)
+	s.Contains(contents, "AS "+config.DockerfileDefaultTarget)
+}
+
+func TestComposeDockerfileForFeaturesSuite(t *testing.T) {
+	suite.Run(t, new(ComposeDockerfileForFeaturesSuite))
+}

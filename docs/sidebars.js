@@ -139,6 +139,10 @@ module.exports = {
           type: "doc",
           id: "managing-providers/delete-provider",
         },
+        {
+          type: "doc",
+          id: "managing-providers/rename-provider",
+        },
       ],
     },
     {
@@ -244,7 +248,7 @@ module.exports = {
         {
           type: "doc",
           id: "other-topics/mobile-support",
-        }
+        },
       ],
     },
     {
@@ -253,8 +257,8 @@ module.exports = {
     },
     {
       type: "link",
-      label: "Open Sourced by Loft",
-      href: "https://loft.sh/",
+      label: "community maintained",
+      href: "https://github.com/skevetter/devpod",
     },
   ],
 };

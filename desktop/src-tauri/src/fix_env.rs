@@ -1,10 +1,10 @@
-use std::fmt::format;
 use std::process::Output;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
     Shell(#[from] std::io::Error),
+    #[allow(dead_code)]
     #[error("invalid output from shell echo: {0}")]
     InvalidOutput(String),
     #[error("failed to run shell echo: {0}")]
@@ -42,9 +42,11 @@ pub fn fix_env(var_name: &str) -> Result<(), Error> {
 
         if out.status.success() {
             let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-            let cleaned = &strip_ansi_escapes::strip(stdout)?;
+            let cleaned = &strip_ansi_escapes::strip(stdout.trim())?;
             let value = String::from_utf8_lossy(cleaned);
-            std::env::set_var(var_name, value.as_ref());
+            unsafe {
+                std::env::set_var(var_name, value.as_ref());
+            }
             Ok(())
         } else {
             Err(Error::EchoFailed(

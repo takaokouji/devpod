@@ -5,24 +5,22 @@ import (
 	"fmt"
 	"strconv"
 
-	proflags "github.com/loft-sh/devpod/cmd/pro/flags"
-	"github.com/loft-sh/devpod/cmd/pro/provider/list"
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/options"
-	"github.com/loft-sh/devpod/pkg/platform"
-	"github.com/loft-sh/devpod/pkg/platform/client"
-	"github.com/loft-sh/devpod/pkg/platform/parameters"
-	"github.com/loft-sh/devpod/pkg/platform/project"
-	provider2 "github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/devpod/pkg/random"
-	"github.com/loft-sh/devpod/pkg/workspace"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
+	managementv1 "github.com/skevetter/api/pkg/apis/management/v1"
+	storagev1 "github.com/skevetter/api/pkg/apis/storage/v1"
+	proflags "github.com/skevetter/devpod/cmd/pro/flags"
+	"github.com/skevetter/devpod/cmd/pro/provider/list"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/options"
+	"github.com/skevetter/devpod/pkg/platform"
+	"github.com/skevetter/devpod/pkg/platform/client"
+	"github.com/skevetter/devpod/pkg/platform/parameters"
+	"github.com/skevetter/devpod/pkg/platform/project"
+	provider2 "github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/devpod/pkg/random"
+	"github.com/skevetter/devpod/pkg/workspace"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v2"
-
-	managementv1 "github.com/loft-sh/api/v4/pkg/apis/management/v1"
-	storagev1 "github.com/loft-sh/api/v4/pkg/apis/storage/v1"
 )
 
 type ImportCmd struct {
@@ -36,7 +34,7 @@ type ImportCmd struct {
 	log log.Logger
 }
 
-// NewImportCmd creates a new command
+// NewImportCmd creates a new command.
 func NewImportCmd(globalFlags *proflags.GlobalFlags) *cobra.Command {
 	logger := log.GetInstance()
 	cmd := &ImportCmd{
@@ -53,9 +51,12 @@ func NewImportCmd(globalFlags *proflags.GlobalFlags) *cobra.Command {
 	}
 
 	importCmd.Flags().StringVar(&cmd.WorkspaceId, "workspace-id", "", "ID of a workspace to import")
-	importCmd.Flags().StringVar(&cmd.WorkspaceUid, "workspace-uid", "", "UID of a workspace to import")
-	importCmd.Flags().StringVar(&cmd.WorkspaceProject, "workspace-project", "", "Project of the workspace to import")
-	importCmd.Flags().BoolVar(&cmd.Own, "own", false, "If true, will behave as if workspace was not imported")
+	importCmd.Flags().
+		StringVar(&cmd.WorkspaceUid, "workspace-uid", "", "UID of a workspace to import")
+	importCmd.Flags().
+		StringVar(&cmd.WorkspaceProject, "workspace-project", "", "Project of the workspace to import")
+	importCmd.Flags().
+		BoolVar(&cmd.Own, "own", false, "If true, will behave as if workspace was not imported")
 	_ = importCmd.MarkFlagRequired("workspace-uid")
 	return importCmd
 }
@@ -78,7 +79,10 @@ func (cmd *ImportCmd) Run(ctx context.Context, args []string) error {
 
 	// check if workspace already exists
 	if provider2.WorkspaceExists(devPodConfig.DefaultContext, cmd.WorkspaceId) {
-		workspaceConfig, err := provider2.LoadWorkspaceConfig(devPodConfig.DefaultContext, cmd.WorkspaceId)
+		workspaceConfig, err := provider2.LoadWorkspaceConfig(
+			devPodConfig.DefaultContext,
+			cmd.WorkspaceId,
+		)
 		if err != nil {
 			return fmt.Errorf("load workspace: %w", err)
 		} else if workspaceConfig.UID == cmd.WorkspaceUid {
@@ -91,7 +95,13 @@ func (cmd *ImportCmd) Run(ctx context.Context, args []string) error {
 			return fmt.Errorf("workspace %s already exists", cmd.WorkspaceId)
 		}
 
-		cmd.log.Infof("Workspace %s already exists, will use name %s instead", cmd.WorkspaceId, newWorkspaceId)
+		cmd.log.Infof(
+			"workspace ID conflict, will import workspace with new ID: "+
+				"existingWorkspaceId=%s, existingWorkspaceUid=%s, newWorkspaceId=%s",
+			cmd.WorkspaceId,
+			workspaceConfig.UID,
+			newWorkspaceId,
+		)
 		cmd.WorkspaceId = newWorkspaceId
 	}
 
@@ -104,7 +114,8 @@ func (cmd *ImportCmd) Run(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("base client: %w", err)
 	}
-	instance, err := platform.FindInstanceInProject(ctx, baseClient, cmd.WorkspaceUid, cmd.WorkspaceProject)
+	opts := platform.FindInstanceOptions{UID: cmd.WorkspaceUid, ProjectName: cmd.WorkspaceProject}
+	instance, err := platform.FindInstance(ctx, baseClient, opts)
 	if err != nil {
 		return fmt.Errorf("find workspace instance: %w", err)
 	}
@@ -121,23 +132,28 @@ func (cmd *ImportCmd) Run(ctx context.Context, args []string) error {
 
 		err = cmd.writeWorkspaceDefinition(devPodConfig, provider, instanceOpts, instance)
 		if err != nil {
-			return errors.Wrap(err, "prepare workspace to import definition")
+			return fmt.Errorf("prepare workspace to import definition: %w", err)
 		}
-		cmd.log.Infof("Successfully imported workspace %s", cmd.WorkspaceId)
+		cmd.log.Infof("imported workspace: workspaceId=%s", cmd.WorkspaceId)
 		return nil
 	}
 
 	// new pro provider
 	err = cmd.writeNewWorkspaceDefinition(devPodConfig, instance, provider.Name)
 	if err != nil {
-		return errors.Wrap(err, "prepare workspace to import definition")
+		return fmt.Errorf("prepare workspace to import definition: %w", err)
 	}
-	cmd.log.Infof("Successfully imported workspace %s", cmd.WorkspaceId)
+
+	cmd.log.Infof("imported workspace: workspaceId=%s", cmd.WorkspaceId)
 
 	return nil
 }
 
-func (cmd *ImportCmd) writeNewWorkspaceDefinition(devPodConfig *config.Config, instance *managementv1.DevPodWorkspaceInstance, providerName string) error {
+func (cmd *ImportCmd) writeNewWorkspaceDefinition(
+	devPodConfig *config.Config,
+	instance *managementv1.DevPodWorkspaceInstance,
+	providerName string,
+) error {
 	workspaceObj := &provider2.Workspace{
 		ID:       cmd.WorkspaceId,
 		UID:      cmd.WorkspaceUid,
@@ -154,7 +170,12 @@ func (cmd *ImportCmd) writeNewWorkspaceDefinition(devPodConfig *config.Config, i
 	return provider2.SaveWorkspaceConfig(workspaceObj)
 }
 
-func (cmd *ImportCmd) writeWorkspaceDefinition(devPodConfig *config.Config, provider *provider2.ProviderConfig, instanceOpts map[string]string, instance *managementv1.DevPodWorkspaceInstance) error {
+func (cmd *ImportCmd) writeWorkspaceDefinition(
+	devPodConfig *config.Config,
+	provider *provider2.ProviderConfig,
+	instanceOpts map[string]string,
+	instance *managementv1.DevPodWorkspaceInstance,
+) error {
 	workspaceObj := &provider2.Workspace{
 		ID:  cmd.WorkspaceId,
 		UID: cmd.WorkspaceUid,
@@ -171,7 +192,16 @@ func (cmd *ImportCmd) writeWorkspaceDefinition(devPodConfig *config.Config, prov
 		},
 	}
 
-	devPodConfig, err := options.ResolveOptions(context.Background(), devPodConfig, provider, instanceOpts, false, false, nil, cmd.log)
+	devPodConfig, err := options.ResolveOptions(
+		context.Background(),
+		devPodConfig,
+		provider,
+		instanceOpts,
+		false,
+		false,
+		nil,
+		cmd.log,
+	)
 	if err != nil {
 		return fmt.Errorf("resolve options: %w", err)
 	}
@@ -188,7 +218,11 @@ func (cmd *ImportCmd) writeWorkspaceDefinition(devPodConfig *config.Config, prov
 	return nil
 }
 
-func resolveInstanceOptions(ctx context.Context, instance *managementv1.DevPodWorkspaceInstance, baseClient client.Client) (map[string]string, error) {
+func resolveInstanceOptions(
+	ctx context.Context,
+	instance *managementv1.DevPodWorkspaceInstance,
+	baseClient client.Client,
+) (map[string]string, error) {
 	opts := map[string]string{}
 	projectName := project.ProjectFromNamespace(instance.Namespace)
 
@@ -213,13 +247,21 @@ func resolveInstanceOptions(ctx context.Context, instance *managementv1.DevPodWo
 	if err != nil {
 		return nil, fmt.Errorf("get management client: %w", err)
 	}
-	template, err := list.FindTemplate(ctx, managementClient, projectName, instance.Spec.TemplateRef.Name)
+	template, err := list.FindTemplate(
+		ctx,
+		managementClient,
+		projectName,
+		instance.Spec.TemplateRef.Name,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("find template: %w", err)
 	}
 	templateParameters := template.Spec.Parameters
 	if len(template.Spec.Versions) > 0 {
-		templateParameters, err = list.GetTemplateParameters(template, instance.Spec.TemplateRef.Version)
+		templateParameters, err = list.GetTemplateParameters(
+			template,
+			instance.Spec.TemplateRef.Version,
+		)
 		if err != nil {
 			return nil, fmt.Errorf("get template parameters: %w", err)
 		}
@@ -232,8 +274,12 @@ func resolveInstanceOptions(ctx context.Context, instance *managementv1.DevPodWo
 	return opts, nil
 }
 
-func fillParameterOptions(opts map[string]string, parameterDefinitions []storagev1.AppParameter, instanceParameters string) error {
-	parametersMap := map[string]interface{}{}
+func fillParameterOptions(
+	opts map[string]string,
+	parameterDefinitions []storagev1.AppParameter,
+	instanceParameters string,
+) error {
+	parametersMap := map[string]any{}
 	err := yaml.Unmarshal([]byte(instanceParameters), &parametersMap)
 	if err != nil {
 		return fmt.Errorf("unmarshal parameters: %w", err)
@@ -251,7 +297,12 @@ func fillParameterOptions(opts map[string]string, parameterDefinitions []storage
 			case bool:
 				strVal = strconv.FormatBool(t)
 			default:
-				return fmt.Errorf("unrecognized type for parameter %s (%s) in file: %v", parameter.Label, parameter.Variable, t)
+				return fmt.Errorf(
+					"unrecognized type for parameter %s (%s) in file: %v",
+					parameter.Label,
+					parameter.Variable,
+					t,
+				)
 			}
 		}
 

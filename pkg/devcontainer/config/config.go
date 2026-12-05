@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/loft-sh/devpod/pkg/types"
+	"github.com/skevetter/devpod/pkg/types"
 )
 
 type MergedDevContainerConfig struct {
@@ -48,7 +48,7 @@ type DevContainerConfigBase struct {
 	Name string `json:"name,omitempty"`
 
 	// Features to add to the dev container.
-	Features map[string]interface{} `json:"features,omitempty"`
+	Features map[string]any `json:"features,omitempty"`
 
 	// Array consisting of the Feature id (without the semantic version) of Features in the order the user wants them to be installed.
 	OverrideFeatureInstallOrder []string `json:"overrideFeatureInstallOrder,omitempty"`
@@ -94,7 +94,7 @@ type DevContainerConfigBase struct {
 
 	// DEPRECATED: Use 'customizations/vscode/settings' instead
 	// Machine specific settings that should be copied into the container. These are only copied when connecting to the container for the first time, rebuilding the container then triggers it again.
-	Settings map[string]interface{} `json:"settings,omitempty"`
+	Settings map[string]any `json:"settings,omitempty"`
 
 	// DEPRECATED: Use 'customizations/vscode/extensions' instead
 	// An array of extensions that should be installed into the container.
@@ -127,7 +127,7 @@ type DevContainerActions struct {
 	PostAttachCommand types.LifecycleHook `json:"postAttachCommand,omitempty"`
 
 	// Tool-specific configuration. Each tool should use a JSON object subproperty with a unique name to group its customizations.
-	Customizations map[string]interface{} `json:"customizations,omitempty"`
+	Customizations map[string]any `json:"customizations,omitempty"`
 }
 
 type UpdatedConfigProperties struct {
@@ -155,7 +155,7 @@ type UpdatedConfigProperties struct {
 	PostAttachCommands []types.LifecycleHook `json:"postAttachCommand,omitempty"`
 
 	// Tool-specific configuration. Each tool should use a JSON object subproperty with a unique name to group its customizations.
-	Customizations map[string][]interface{} `json:"customizations,omitempty"`
+	Customizations map[string][]any `json:"customizations,omitempty"`
 }
 
 type ComposeContainer struct {
@@ -305,6 +305,25 @@ type HostRequirements struct {
 	GPU types.StrBool `json:"gpu,omitempty"`
 }
 
+// ShouldEnableGPU determines if GPU should be enabled based on requirements and availability.
+func (h *HostRequirements) ShouldEnableGPU(gpuAvailable bool) (enable bool, warnIfMissing bool) {
+	if h == nil || h.GPU == "" {
+		return false, false
+	}
+
+	gpuValue := string(h.GPU)
+	if gpuValue == "optional" {
+		return gpuAvailable, false
+	}
+
+	required, err := h.GPU.Bool()
+	if err != nil {
+		return false, false
+	}
+
+	return required && gpuAvailable, required && !gpuAvailable
+}
+
 type PortAttribute struct {
 	// Defines the action that occurs when the port is discovered for automatic forwarding
 	// default=notify
@@ -330,9 +349,13 @@ type DevPodCustomizations struct {
 }
 
 type VSCodeCustomizations struct {
-	Settings   map[string]interface{} `json:"settings,omitempty"`
-	Extensions []string               `json:"extensions,omitempty"`
-	DevPort    int                    `json:"devPort,omitempty"`
+	Settings   map[string]any `json:"settings,omitempty"`
+	Extensions []string       `json:"extensions,omitempty"`
+	DevPort    int            `json:"devPort,omitempty"`
+}
+
+type JetBrainsCustomizations struct {
+	Plugins []string `json:"plugins,omitempty"`
 }
 
 type Mount struct {
@@ -362,14 +385,25 @@ func (m *Mount) String() string {
 }
 
 func GetContextPath(parsedConfig *DevContainerConfig) string {
-	context := parsedConfig.GetContext()
-	dockerfilePath := parsedConfig.GetDockerfile()
-
 	configDir := path.Dir(filepath.ToSlash(parsedConfig.Origin))
-	if context != "" {
-		return filepath.FromSlash(path.Join(configDir, context))
-	} else if dockerfilePath != "" {
-		return filepath.FromSlash(path.Join(configDir, path.Dir(dockerfilePath)))
+
+	// Resolve path relative to config directory
+	resolvePath := func(p string) string {
+		if filepath.IsAbs(p) {
+			return p
+		}
+		return filepath.FromSlash(path.Join(configDir, p))
+	}
+
+	if context := parsedConfig.GetContext(); context != "" {
+		return resolvePath(context)
+	}
+
+	if dockerfilePath := parsedConfig.GetDockerfile(); dockerfilePath != "" {
+		if filepath.IsAbs(dockerfilePath) {
+			return filepath.Dir(dockerfilePath)
+		}
+		return resolvePath(path.Dir(dockerfilePath))
 	}
 
 	return configDir
@@ -377,19 +411,27 @@ func GetContextPath(parsedConfig *DevContainerConfig) string {
 
 func ParseMount(str string) Mount {
 	retMount := Mount{}
-	splitted := strings.Split(str, ",")
-	for _, split := range splitted {
-		splitted2 := strings.Split(split, "=")
-		key := splitted2[0]
-		if key == "src" || key == "source" {
-			retMount.Source = splitted2[1]
-		} else if key == "dst" || key == "destination" || key == "target" {
-			retMount.Target = splitted2[1]
-		} else if key == "type" {
-			retMount.Type = splitted2[1]
-		} else if key == "external" {
-			retMount.External, _ = strconv.ParseBool(splitted2[1])
-		} else {
+	splitted := strings.SplitSeq(str, ",")
+	for split := range splitted {
+		key, value, ok := strings.Cut(split, "=")
+		if !ok {
+			retMount.Other = append(retMount.Other, split)
+			continue
+		}
+		switch key {
+		case "src", "source":
+			retMount.Source = value
+		case "workspaceMount":
+			retMount.Source = value
+		case "workspaceFolder":
+			retMount.Target = value
+		case "dst", "destination", "target":
+			retMount.Target = value
+		case "type":
+			retMount.Type = value
+		case "external":
+			retMount.External, _ = strconv.ParseBool(value)
+		default:
 			retMount.Other = append(retMount.Other, split)
 		}
 	}
@@ -398,7 +440,7 @@ func ParseMount(str string) Mount {
 }
 
 func (m *Mount) UnmarshalJSON(data []byte) error {
-	var jsonObj interface{}
+	var jsonObj any
 	err := json.Unmarshal(data, &jsonObj)
 	if err != nil {
 		return err
@@ -407,7 +449,7 @@ func (m *Mount) UnmarshalJSON(data []byte) error {
 	case string:
 		*m = ParseMount(obj)
 		return nil
-	case map[string]interface{}:
+	case map[string]any:
 		sourceStr, ok := obj["source"].(string)
 		if ok {
 			m.Source = sourceStr
@@ -424,7 +466,7 @@ func (m *Mount) UnmarshalJSON(data []byte) error {
 		if ok {
 			m.External = externalStr
 		}
-		otherInterface, ok := obj["other"].([]interface{})
+		otherInterface, ok := obj["other"].([]any)
 		if ok {
 			otherStr := make([]string, len(otherInterface))
 			for i := range otherInterface {

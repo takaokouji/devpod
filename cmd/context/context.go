@@ -1,11 +1,11 @@
 package context
 
 import (
-	"github.com/loft-sh/devpod/cmd/flags"
+	"github.com/skevetter/devpod/cmd/flags"
 	"github.com/spf13/cobra"
 )
 
-// NewContextCmd returns a new command
+// NewContextCmd returns a new command.
 func NewContextCmd(flags *flags.GlobalFlags) *cobra.Command {
 	contextCmd := &cobra.Command{
 		Use:   "context",

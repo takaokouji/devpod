@@ -6,17 +6,19 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/loft-sh/devpod/pkg/driver"
-	provider2 "github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/log"
-	perrors "github.com/pkg/errors"
+	"github.com/skevetter/devpod/pkg/driver"
+	provider2 "github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/log"
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// NewKubernetesDriver constructs a struct capable of provisioning a workspace and it's resources using kubernetes
-func NewKubernetesDriver(workspaceInfo *provider2.AgentWorkspaceInfo, log log.Logger) (driver.ReprovisioningDriver, error) {
+// NewKubernetesDriver constructs a struct capable of provisioning a workspace and it's resources using kubernetes.
+func NewKubernetesDriver(
+	workspaceInfo *provider2.AgentWorkspaceInfo,
+	log log.Logger,
+) (driver.ReprovisioningDriver, error) {
 	options := workspaceInfo.Agent.Kubernetes
 	if options.KubernetesConfig != "" {
 		log.Debugf("Use Kubernetes Config '%s'", options.KubernetesConfig)
@@ -37,11 +39,11 @@ func NewKubernetesDriver(workspaceInfo *provider2.AgentWorkspaceInfo, log log.Lo
 	log.Debugf("Use Kubernetes Namespace '%s'", namespace)
 
 	return &KubernetesDriver{
-		client:    client,
-		namespace: namespace,
-
-		options: &options,
-		Log:     log,
+		client:      client,
+		namespace:   namespace,
+		options:     &options,
+		agentConfig: &workspaceInfo.Agent,
+		Log:         log,
 	}, nil
 }
 
@@ -50,17 +52,24 @@ type KubernetesDriver struct {
 
 	client *Client
 
-	options *provider2.ProviderKubernetesDriverConfig
-	Log     log.Logger
+	options     *provider2.ProviderKubernetesDriverConfig
+	agentConfig *provider2.ProviderAgentConfig
+	Log         log.Logger
 }
 
 func (k *KubernetesDriver) CanReprovision() bool {
 	return true
 }
 
-func (k *KubernetesDriver) getDevContainerPvc(ctx context.Context, id string) (*corev1.PersistentVolumeClaim, *DevContainerInfo, error) {
+func (k *KubernetesDriver) getDevContainerPvc(
+	ctx context.Context,
+	id string,
+) (*corev1.PersistentVolumeClaim, *DevContainerInfo, error) {
 	// try to find pvc
-	pvc, err := k.client.Client().CoreV1().PersistentVolumeClaims(k.namespace).Get(ctx, id, metav1.GetOptions{})
+	pvc, err := k.client.Client().
+		CoreV1().
+		PersistentVolumeClaims(k.namespace).
+		Get(ctx, id, metav1.GetOptions{})
 	if err != nil {
 		if kerrors.IsNotFound(err) {
 			return nil, nil, nil
@@ -75,7 +84,7 @@ func (k *KubernetesDriver) getDevContainerPvc(ctx context.Context, id string) (*
 	containerInfo := &DevContainerInfo{}
 	err = json.Unmarshal([]byte(pvc.GetAnnotations()[DevPodInfoAnnotation]), containerInfo)
 	if err != nil {
-		return nil, nil, perrors.Wrap(err, "decode dev container info")
+		return nil, nil, fmt.Errorf("decode dev container info: %w", err)
 	}
 
 	return pvc, containerInfo, nil
@@ -90,7 +99,7 @@ func (k *KubernetesDriver) StopDevContainer(ctx context.Context, workspaceId str
 	// delete pod
 	err := k.waitPodDeleted(ctx, workspaceId)
 	if err != nil {
-		return perrors.Wrap(err, "delete pod")
+		return fmt.Errorf("delete pod: %w", err)
 	}
 
 	return nil
@@ -111,19 +120,25 @@ func (k *KubernetesDriver) DeleteDevContainer(ctx context.Context, workspaceId s
 
 	// delete pvc
 	k.Log.Infof("Delete persistent volume claim '%s'...", workspaceId)
-	err = k.client.Client().CoreV1().PersistentVolumeClaims(k.namespace).Delete(ctx, workspaceId, metav1.DeleteOptions{
-		GracePeriodSeconds: &[]int64{5}[0],
-	})
+	err = k.client.Client().
+		CoreV1().
+		PersistentVolumeClaims(k.namespace).
+		Delete(ctx, workspaceId, metav1.DeleteOptions{
+			GracePeriodSeconds: &[]int64{5}[0],
+		})
 	if err != nil && !kerrors.IsNotFound(err) {
-		return perrors.Wrap(err, "delete pvc")
+		return fmt.Errorf("delete pvc: %w", err)
 	}
 
 	// delete role binding & service account
 	if k.options.ClusterRole != "" {
 		k.Log.Infof("Delete role binding '%s'...", workspaceId)
-		err = k.client.Client().RbacV1().RoleBindings(k.namespace).Delete(ctx, workspaceId, metav1.DeleteOptions{})
+		err = k.client.Client().
+			RbacV1().
+			RoleBindings(k.namespace).
+			Delete(ctx, workspaceId, metav1.DeleteOptions{})
 		if err != nil && !kerrors.IsNotFound(err) {
-			return perrors.Wrap(err, "delete role binding")
+			return fmt.Errorf("delete role binding: %w", err)
 		}
 	}
 
@@ -148,7 +163,13 @@ func (k *KubernetesDriver) DeleteDevContainer(ctx context.Context, workspaceId s
 	return nil
 }
 
-func (k *KubernetesDriver) CommandDevContainer(ctx context.Context, workspaceId, user, command string, stdin io.Reader, stdout io.Writer, stderr io.Writer) error {
+func (k *KubernetesDriver) CommandDevContainer(
+	ctx context.Context,
+	workspaceId, user, command string,
+	stdin io.Reader,
+	stdout io.Writer,
+	stderr io.Writer,
+) error {
 	workspaceId = getID(workspaceId)
 
 	var args []string
@@ -161,7 +182,7 @@ func (k *KubernetesDriver) CommandDevContainer(ctx context.Context, workspaceId,
 	return k.client.Exec(ctx, &ExecStreamOptions{
 		Pod:       workspaceId,
 		Namespace: k.namespace,
-		Container: "devpod",
+		Container: DevContainerName,
 		Command:   args,
 		Stdin:     stdin,
 		Stdout:    stdout,
@@ -169,17 +190,22 @@ func (k *KubernetesDriver) CommandDevContainer(ctx context.Context, workspaceId,
 	})
 }
 
-func (k *KubernetesDriver) GetDevContainerLogs(ctx context.Context, workspaceID string, stdout io.Writer, stderr io.Writer) error {
+func (k *KubernetesDriver) GetDevContainerLogs(
+	ctx context.Context,
+	workspaceID string,
+	stdout io.Writer,
+	stderr io.Writer,
+) error {
 	workspaceID = getID(workspaceID)
 
-	logs, err := k.client.Logs(ctx, k.namespace, workspaceID, "devpod", true)
+	logs, err := k.client.Logs(ctx, k.namespace, workspaceID, DevContainerName, true)
 	if err != nil {
-		return perrors.Wrap(err, "get logs")
+		return fmt.Errorf("get logs: %w", err)
 	}
 
 	_, err = io.Copy(stdout, logs)
 	if err != nil {
-		return perrors.Wrap(err, "copy logs")
+		return fmt.Errorf("copy logs: %w", err)
 	}
 
 	return nil

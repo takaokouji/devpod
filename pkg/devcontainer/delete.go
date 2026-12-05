@@ -2,21 +2,21 @@ package devcontainer
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
-	"github.com/loft-sh/devpod/pkg/devcontainer/config"
-	"github.com/pkg/errors"
+	"github.com/skevetter/devpod/pkg/devcontainer/config"
 )
 
 func (r *runner) Delete(ctx context.Context) error {
 	containerDetails, err := r.Driver.FindDevContainer(ctx, r.ID)
 	if err != nil {
-		return errors.Wrap(err, "find dev container")
+		return fmt.Errorf("find dev container: %w", err)
 	} else if containerDetails == nil {
 		return nil
 	}
 
-	r.Log.Infof("Deleting devcontainer...")
+	r.Log.Infof("deleting devcontainer: devcontainerID=%s", containerDetails.ID)
 	if isDockerCompose, projectName := getDockerComposeProject(containerDetails); isDockerCompose {
 		err = r.deleteDockerCompose(ctx, projectName)
 		if err != nil {
@@ -42,13 +42,15 @@ func (r *runner) Delete(ctx context.Context) error {
 func (r *runner) Stop(ctx context.Context) error {
 	containerDetails, err := r.Driver.FindDevContainer(ctx, r.ID)
 	if err != nil {
-		return errors.Wrap(err, "find dev container")
+		return fmt.Errorf("find dev container: %w", err)
 	} else if containerDetails == nil {
 		return nil
 	}
 
 	if strings.ToLower(containerDetails.State.Status) == "running" {
-		if isDockerCompose, projectName := getDockerComposeProject(containerDetails); isDockerCompose {
+		if isDockerCompose, projectName := getDockerComposeProject(
+			containerDetails,
+		); isDockerCompose {
 			err = r.stopDockerCompose(ctx, projectName)
 			if err != nil {
 				return err

@@ -6,24 +6,24 @@ import (
 	"io"
 	"os"
 
-	"github.com/loft-sh/devpod/cmd/completion"
-	"github.com/loft-sh/devpod/cmd/flags"
-	"github.com/loft-sh/devpod/pkg/agent"
-	clientpkg "github.com/loft-sh/devpod/pkg/client"
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/ssh"
-	"github.com/loft-sh/devpod/pkg/workspace"
-	"github.com/loft-sh/log"
 	"github.com/sirupsen/logrus"
+	"github.com/skevetter/devpod/cmd/completion"
+	"github.com/skevetter/devpod/cmd/flags"
+	"github.com/skevetter/devpod/pkg/agent"
+	clientpkg "github.com/skevetter/devpod/pkg/client"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/ssh"
+	"github.com/skevetter/devpod/pkg/workspace"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-// LogsCmd holds the configuration
+// LogsCmd holds the configuration.
 type LogsCmd struct {
 	*flags.GlobalFlags
 }
 
-// NewLogsCmd creates a new destroy command
+// NewLogsCmd creates a new destroy command.
 func NewLogsCmd(flags *flags.GlobalFlags) *cobra.Command {
 	cmd := &LogsCmd{
 		GlobalFlags: flags,
@@ -34,22 +34,37 @@ func NewLogsCmd(flags *flags.GlobalFlags) *cobra.Command {
 		RunE: func(cobraCmd *cobra.Command, args []string) error {
 			return cmd.Run(cobraCmd.Context(), args)
 		},
-		ValidArgsFunction: func(rootCmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-			return completion.GetWorkspaceSuggestions(rootCmd, cmd.Context, cmd.Provider, args, toComplete, cmd.Owner, log.Default)
+		ValidArgsFunction: func(
+			rootCmd *cobra.Command, args []string, toComplete string,
+		) ([]string, cobra.ShellCompDirective) {
+			return completion.GetWorkspaceSuggestions(
+				rootCmd,
+				cmd.Context,
+				cmd.Provider,
+				args,
+				toComplete,
+				cmd.Owner,
+				log.Default,
+			)
 		},
 	}
 
 	return startCmd
 }
 
-// Run runs the command logic
+// Run runs the command logic.
 func (cmd *LogsCmd) Run(ctx context.Context, args []string) error {
 	devPodConfig, err := config.LoadConfig(cmd.Context, cmd.Provider)
 	if err != nil {
 		return err
 	}
 
-	baseClient, err := workspace.Get(ctx, devPodConfig, args, false, cmd.Owner, false, log.Default)
+	baseClient, err := workspace.Get(ctx, workspace.GetOptions{
+		DevPodConfig: devPodConfig,
+		Args:         args,
+		Owner:        cmd.Owner,
+		Log:          log.Default,
+	})
 	if err != nil {
 		return err
 	}
@@ -69,8 +84,8 @@ func (cmd *LogsCmd) Run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer stdoutWriter.Close()
-	defer stdinWriter.Close()
+	defer func() { _ = stdoutWriter.Close() }()
+	defer func() { _ = stdinWriter.Close() }()
 	// ssh tunnel command
 	sshServerCmd := fmt.Sprintf("'%s' helper ssh-server --stdio", client.AgentPath())
 	if log.GetLevel() == logrus.DebugLevel {
@@ -84,11 +99,11 @@ func (cmd *LogsCmd) Run(ctx context.Context, args []string) error {
 	errChan := make(chan error, 1)
 	go func() {
 		stderr := log.ErrorStreamOnly().Writer(logrus.DebugLevel, false)
-		defer stderr.Close()
+		defer func() { _ = stderr.Close() }()
 
-		errChan <- agent.InjectAgentAndExecute(
-			ctx,
-			func(ctx context.Context, command string, stdin io.Reader, stdout io.Writer, stderr io.Writer) error {
+		errChan <- agent.InjectAgent(&agent.InjectOptions{
+			Ctx: ctx,
+			Exec: func(ctx context.Context, command string, stdin io.Reader, stdout io.Writer, stderr io.Writer) error {
 				return client.Command(ctx, clientpkg.CommandOptions{
 					Command: command,
 					Stdin:   stdin,
@@ -96,19 +111,25 @@ func (cmd *LogsCmd) Run(ctx context.Context, args []string) error {
 					Stderr:  stderr,
 				})
 			},
-			client.AgentLocal(),
-			client.AgentPath(),
-			client.AgentURL(),
-			true,
-			sshServerCmd,
-			stdinReader,
-			stdoutWriter,
-			stderr,
-			log.ErrorStreamOnly(), timeout)
+			IsLocal:         client.AgentLocal(),
+			RemoteAgentPath: client.AgentPath(),
+			DownloadURL:     client.AgentURL(),
+			Command:         sshServerCmd,
+			Stdin:           stdinReader,
+			Stdout:          stdoutWriter,
+			Stderr:          stderr,
+			Log:             log.ErrorStreamOnly(),
+			Timeout:         timeout,
+		})
 	}()
 
 	// create agent command
-	agentCommand := fmt.Sprintf("'%s' agent workspace logs --context '%s' --id '%s'", client.AgentPath(), client.Context(), client.Workspace())
+	agentCommand := fmt.Sprintf(
+		"'%s' agent workspace logs --context '%s' --id '%s'",
+		client.AgentPath(),
+		client.Context(),
+		client.Workspace(),
+	)
 	if log.GetLevel() == logrus.DebugLevel {
 		agentCommand += " --debug"
 	}
@@ -119,13 +140,13 @@ func (cmd *LogsCmd) Run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer sshClient.Close()
+	defer func() { _ = sshClient.Close() }()
 
 	session, err := sshClient.NewSession()
 	if err != nil {
 		return err
 	}
-	defer session.Close()
+	defer func() { _ = session.Close() }()
 
 	session.Stdout = os.Stdout
 	session.Stderr = os.Stderr

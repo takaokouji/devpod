@@ -14,13 +14,13 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/loft-sh/devpod/pkg/command"
-	"github.com/loft-sh/devpod/pkg/config"
-	copypkg "github.com/loft-sh/devpod/pkg/copy"
-	devpodhttp "github.com/loft-sh/devpod/pkg/http"
-	"github.com/loft-sh/devpod/pkg/ide"
-	"github.com/loft-sh/devpod/pkg/single"
-	"github.com/loft-sh/log"
+	"github.com/skevetter/devpod/pkg/agent"
+	"github.com/skevetter/devpod/pkg/command"
+	"github.com/skevetter/devpod/pkg/config"
+	copypkg "github.com/skevetter/devpod/pkg/copy"
+	devpodhttp "github.com/skevetter/devpod/pkg/http"
+	"github.com/skevetter/devpod/pkg/ide"
+	"github.com/skevetter/log"
 )
 
 const (
@@ -31,7 +31,7 @@ const (
 var Options = ide.Options{
 	BindAddressOption: {
 		Name:        BindAddressOption,
-		Description: "The address to bind the server to locally. E.g. 0.0.0.0:12345",
+		Description: "The address to bind the server to locally, e.g. 0.0.0.0:12345",
 		Default:     "",
 	},
 	OpenOption: {
@@ -48,9 +48,9 @@ var Options = ide.Options{
 const (
 	DefaultServerPort = 8787
 
-	downloadFolder = "/var/devpod/rstudio-server"
+	downloadFolder = agent.ContainerDataDir + "/rstudio-server"
 	dataFolder     = "/usr/local/share/devpod/rstudio-server/data"
-	// rstudioConfigFolder is where RStudio expects configuration
+	// rstudioConfigFolder is where RStudio expects configuration.
 	rstudioConfigFolder = "/etc/rstudio"
 	preferencesFile     = "rstudio-prefs.json"
 
@@ -62,7 +62,12 @@ type preferences struct {
 	InitialWorkingDirectory string `json:"initial_working_directory,omitempty"` // RStudio expects snake_case
 }
 
-func NewRStudioServer(workspaceFolder string, userName string, values map[string]config.OptionValue, log log.Logger) *RStudioServer {
+func NewRStudioServer(
+	workspaceFolder string,
+	userName string,
+	values map[string]config.OptionValue,
+	log log.Logger,
+) *RStudioServer {
 	return &RStudioServer{
 		values:          values,
 		workspaceFolder: workspaceFolder,
@@ -101,7 +106,7 @@ func (o *RStudioServer) Install() error {
 
 	// Check if local file exists
 	if _, err := os.Stat(debPath); os.IsNotExist(err) {
-		o.log.Info("Rstudio deb not file, downloading ...")
+		o.log.Info("Rstudio deb not file, downloading")
 		codename, err := getDistroCodename(o.log)
 		if err != nil {
 			return err
@@ -132,13 +137,13 @@ func (o *RStudioServer) Install() error {
 	if err != nil {
 		return err
 	}
-	o.log.Done("Successfully installed RStudio")
+	o.log.Done("installed RStudio")
 
 	return o.Start()
 }
 
 func (o *RStudioServer) Start() error {
-	return single.Single("rstudio.pid", func() (*exec.Cmd, error) {
+	return command.StartBackgroundOnce("rstudio", func() (*exec.Cmd, error) {
 		o.log.Info("Starting RStudio...")
 		runCommand := "rstudio-server start"
 		args := []string{}
@@ -161,7 +166,8 @@ func ensureGdebi(log log.Logger) error {
 			return fmt.Errorf("apt update: %w: %s", err, string(out))
 		}
 
-		out, err = exec.Command("apt", "-y", "install", "--no-install-recommends", "gdebi-core").CombinedOutput()
+		out, err = exec.Command("apt", "-y", "install", "--no-install-recommends", "gdebi-core").
+			CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("install gdebi core: %w: %s", err, string(out))
 		}
@@ -177,7 +183,10 @@ func getDistroCodename(log log.Logger) (string, error) {
 		return "", fmt.Errorf("read /etc/os-release: %w", err)
 	}
 	if !bytes.Contains(all, []byte("ID=ubuntu")) {
-		return "", fmt.Errorf("RStudio Server is only supported on ubuntu images, OS information is %s", string(all))
+		return "", fmt.Errorf(
+			"RStudio Server is only supported on ubuntu images, OS information is %s",
+			string(all),
+		)
 	}
 
 	// Find ubuntu release codename
@@ -192,7 +201,11 @@ func getDistroCodename(log log.Logger) (string, error) {
 }
 
 func downloadRStudioDeb(ubuntuCodename string, log log.Logger) (string, error) {
-	downloadURL := getDownloadURL("stable", ubuntuCodename, runtime.GOARCH) // the agent injection already handles the cpu architecture
+	downloadURL := getDownloadURL(
+		"stable",
+		ubuntuCodename,
+		runtime.GOARCH,
+	) // the agent injection already handles the cpu architecture
 	log.Infof("Downloading RStudio from %s", downloadURL)
 
 	// Download .deb
@@ -200,7 +213,7 @@ func downloadRStudioDeb(ubuntuCodename string, log log.Logger) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("download: %w", err)
 	}
-	log.Done("Successfully downloaded RStudio")
+	log.Done("downloaded RStudio")
 
 	return debPath, nil
 }
@@ -221,7 +234,7 @@ func download(targetFolder, downloadURL string, log log.Logger) (string, error) 
 	if err != nil {
 		return "", fmt.Errorf("download deb: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		if resp.StatusCode == http.StatusNotFound {
@@ -240,7 +253,7 @@ func download(targetFolder, downloadURL string, log log.Logger) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	_, err = io.Copy(file, &ide.ProgressReader{
 		Reader:    resp.Body,
@@ -308,14 +321,19 @@ directory=%s`, configFolder)
 		return fmt.Errorf("save db conf: %w", err)
 	}
 
-	rServerConf := fmt.Sprintf(`# https://docs.posit.co/ide/server-pro/access_and_security/server_permissions.html#running-without-permissions
+	rServerConf := fmt.Sprintf(
+		`# https://docs.posit.co/ide/server-pro/access_and_security/server_permissions.html#running-without-permissions
 server-user=%s
 auth-none=1
 auth-minimum-user-id=0
 
 server-data-dir=%s
 database-config-file=%s/dbconf.conf
-`, userName, configFolder, configFolder)
+`,
+		userName,
+		configFolder,
+		configFolder,
+	)
 	serverConfPath := filepath.Join(rstudioConfigFolder, "rserver.conf")
 	// The RStudio installer automatically creates an empty file at destConfPath, let's try to remove that first
 	_ = os.Remove(serverConfPath)

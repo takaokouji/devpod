@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/loft-sh/devpod/pkg/credentials"
-	"github.com/loft-sh/devpod/pkg/platform/client"
-	"github.com/loft-sh/log"
+	"github.com/skevetter/devpod/pkg/credentials"
+	"github.com/skevetter/devpod/pkg/platform/client"
+	"github.com/skevetter/log"
 )
 
 func GetLoftConfig(context, provider string, port int, logger log.Logger) (*client.Config, error) {
@@ -23,7 +23,12 @@ func GetLoftConfig(context, provider string, port int, logger log.Logger) (*clie
 	}
 
 	configResponse := &LoftConfigResponse{}
-	out, err := credentials.PostWithRetry(port, "loft-platform-credentials", bytes.NewReader(rawJson), logger)
+	out, err := credentials.PostWithRetry(
+		port,
+		"loft-platform-credentials",
+		bytes.NewReader(rawJson),
+		logger,
+	)
 	if err != nil {
 		return nil, err
 	}

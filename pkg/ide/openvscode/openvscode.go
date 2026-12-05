@@ -8,18 +8,16 @@ import (
 	"runtime"
 	"strconv"
 
-	"github.com/loft-sh/devpod/pkg/command"
-	"github.com/loft-sh/devpod/pkg/config"
-	copy2 "github.com/loft-sh/devpod/pkg/copy"
-	"github.com/loft-sh/devpod/pkg/extract"
-	devpodhttp "github.com/loft-sh/devpod/pkg/http"
-	"github.com/loft-sh/devpod/pkg/ide"
-	"github.com/loft-sh/devpod/pkg/ide/vscode"
-	"github.com/loft-sh/devpod/pkg/single"
-	"github.com/loft-sh/devpod/pkg/util"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
+	"github.com/skevetter/devpod/pkg/command"
+	"github.com/skevetter/devpod/pkg/config"
+	copy2 "github.com/skevetter/devpod/pkg/copy"
+	"github.com/skevetter/devpod/pkg/extract"
+	devpodhttp "github.com/skevetter/devpod/pkg/http"
+	"github.com/skevetter/devpod/pkg/ide"
+	"github.com/skevetter/devpod/pkg/ide/vscode"
+	"github.com/skevetter/devpod/pkg/util"
+	"github.com/skevetter/log"
 )
 
 const (
@@ -48,7 +46,7 @@ var Options = ide.Options{
 	},
 	BindAddressOption: {
 		Name:        BindAddressOption,
-		Description: "The address to bind VSCode web to locally. E.g. 0.0.0.0:12345",
+		Description: "The address to bind VSCode web to locally, e.g. 0.0.0.0:12345",
 		Default:     "",
 	},
 	VersionOption: {
@@ -77,7 +75,14 @@ var Options = ide.Options{
 
 const DefaultVSCodePort = 10800
 
-func NewOpenVSCodeServer(extensions []string, settings string, userName string, host, port string, values map[string]config.OptionValue, log log.Logger) *OpenVSCodeServer {
+func NewOpenVSCodeServer(
+	extensions []string,
+	settings string,
+	userName string,
+	host, port string,
+	values map[string]config.OptionValue,
+	log log.Logger,
+) *OpenVSCodeServer {
 	return &OpenVSCodeServer{
 		values:     values,
 		extensions: extensions,
@@ -103,7 +108,7 @@ func (o *OpenVSCodeServer) InstallExtensions() error {
 	// install extensions
 	err := o.installExtensions()
 	if err != nil {
-		return errors.Wrap(err, "install extensions")
+		return fmt.Errorf("install extensions: %w", err)
 	}
 
 	return nil
@@ -131,25 +136,25 @@ func (o *OpenVSCodeServer) Install() error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	err = extract.Extract(resp.Body, location, extract.StripLevels(1))
 	if err != nil {
-		return errors.Wrap(err, "extract vscode")
+		return fmt.Errorf("extract vscode: %w", err)
 	}
 
 	// chown location
 	if o.userName != "" {
 		err = copy2.ChownR(location, o.userName)
 		if err != nil {
-			return errors.Wrap(err, "chown")
+			return fmt.Errorf("chown: %w", err)
 		}
 	}
 
 	// paste settings
 	err = o.installSettings()
 	if err != nil {
-		return errors.Wrap(err, "install settings")
+		return fmt.Errorf("install settings: %w", err)
 	}
 
 	return nil
@@ -185,7 +190,7 @@ func (o *OpenVSCodeServer) installExtensions() error {
 	}
 
 	out := o.log.Writer(logrus.InfoLevel, false)
-	defer out.Close()
+	defer func() { _ = out.Close() }()
 
 	binaryPath := filepath.Join(location, "bin", "openvscode-server")
 	for _, extension := range o.extensions {
@@ -202,9 +207,9 @@ func (o *OpenVSCodeServer) installExtensions() error {
 		cmd.Stderr = out
 		err = cmd.Run()
 		if err != nil {
-			o.log.Info("Failed installing extension " + extension)
+			o.log.Errorf("failed installing extension: extension=%s, error=%v", extension, err)
 		} else {
-			o.log.Info("Successfully installed extension " + extension)
+			o.log.Infof("installed extension: extension=%s", extension)
 		}
 	}
 
@@ -222,12 +227,13 @@ func (o *OpenVSCodeServer) installSettings() error {
 	}
 
 	settingsDir := filepath.Join(location, "data", "Machine")
-	err = os.MkdirAll(settingsDir, 0755)
+	// #nosec G301,G306 -- TODO Consider using a more secure permission setting and ownership if needed.
+	err = os.MkdirAll(settingsDir, 0o755)
 	if err != nil {
 		return err
 	}
 
-	err = os.WriteFile(filepath.Join(settingsDir, "settings.json"), []byte(o.settings), 0600)
+	err = os.WriteFile(filepath.Join(settingsDir, "settings.json"), []byte(o.settings), 0o600)
 	if err != nil {
 		return err
 	}
@@ -256,12 +262,17 @@ func (o *OpenVSCodeServer) Start() error {
 	binaryPath := filepath.Join(location, "bin", "openvscode-server")
 	_, err = os.Stat(binaryPath)
 	if err != nil {
-		return errors.Wrap(err, "find binary")
+		return fmt.Errorf("find binary: %w", err)
 	}
 
-	return single.Single("openvscode.pid", func() (*exec.Cmd, error) {
+	return command.StartBackgroundOnce("openvscode", func() (*exec.Cmd, error) {
 		o.log.Infof("Starting openvscode in background...")
-		runCommand := fmt.Sprintf("%s server-local --without-connection-token --host '%s' --port '%s'", binaryPath, o.host, o.port)
+		runCommand := fmt.Sprintf(
+			"%s server-local --without-connection-token --host '%s' --port '%s'",
+			binaryPath,
+			o.host,
+			o.port,
+		)
 		args := []string{}
 		if o.userName != "" {
 			args = append(args, "su", o.userName, "-c", runCommand)
@@ -287,7 +298,8 @@ func prepareOpenVSCodeServerLocation(userName string) (string, error) {
 	}
 
 	folder := filepath.Join(homeFolder, ".openvscode-server")
-	err = os.MkdirAll(folder, 0755)
+	// #nosec G301 -- TODO Consider using a more secure permission setting and ownership if needed.
+	err = os.MkdirAll(folder, 0o755)
 	if err != nil {
 		return "", err
 	}

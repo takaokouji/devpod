@@ -5,13 +5,12 @@ import (
 	"bufio"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path"
 	"strings"
 	"time"
-
-	perrors "github.com/pkg/errors"
 )
 
 type Options struct {
@@ -48,9 +47,9 @@ func Extract(origReader io.Reader, destFolder string, options ...Option) error {
 	if testBytes[0] == 31 && testBytes[1] == 139 {
 		gzipReader, err := gzip.NewReader(bufioReader)
 		if err != nil {
-			return perrors.Errorf("error decompressing: %v", err)
+			return fmt.Errorf("error decompressing: %w", err)
 		}
-		defer gzipReader.Close()
+		defer func() { _ = gzipReader.Close() }()
 
 		reader = gzipReader
 	} else {
@@ -61,7 +60,7 @@ func Extract(origReader io.Reader, destFolder string, options ...Option) error {
 	for {
 		shouldContinue, err := extractNext(tarReader, destFolder, extractOptions)
 		if err != nil {
-			return perrors.Wrap(err, "decompress")
+			return fmt.Errorf("decompress: %w", err)
 		} else if !shouldContinue {
 			return nil
 		}
@@ -72,7 +71,7 @@ func extractNext(tarReader *tar.Reader, destFolder string, options *Options) (bo
 	header, err := tarReader.Next()
 	if err != nil {
 		if !errors.Is(err, io.EOF) {
-			return false, perrors.Wrap(err, "tar reader next")
+			return false, fmt.Errorf("tar reader next: %w", err)
 		}
 
 		return false, nil
@@ -106,26 +105,27 @@ func extractNext(tarReader *tar.Reader, destFolder string, options *Options) (bo
 	}
 
 	// whats the file perm?
-	filePerm := os.FileMode(0644)
+	filePerm := os.FileMode(0o644)
 	if options.Perm != nil {
 		filePerm = *options.Perm
 	}
 
 	// Is dir?
-	if header.Typeflag == tar.TypeDir {
+	switch header.Typeflag {
+	case tar.TypeDir:
 		if err := os.MkdirAll(outFileName, dirPerm); err != nil {
 			return false, err
 		}
 
 		return true, nil
-	} else if header.Typeflag == tar.TypeSymlink {
+	case tar.TypeSymlink:
 		err := os.Symlink(header.Linkname, outFileName)
 		if err != nil {
 			return false, err
 		}
 
 		return true, nil
-	} else if header.Typeflag == tar.TypeLink {
+	case tar.TypeLink:
 		err := os.Link(header.Linkname, outFileName)
 		if err != nil {
 			return false, err
@@ -141,21 +141,21 @@ func extractNext(tarReader *tar.Reader, destFolder string, options *Options) (bo
 		time.Sleep(time.Second * 5)
 		outFile, err = os.OpenFile(outFileName, os.O_RDWR|os.O_CREATE|os.O_TRUNC, filePerm)
 		if err != nil {
-			return false, perrors.Wrapf(err, "create %s", outFileName)
+			return false, fmt.Errorf("create %s: %w", outFileName, err)
 		}
 	}
-	defer outFile.Close()
+	defer func() { _ = outFile.Close() }()
 
 	if _, err := io.Copy(outFile, tarReader); err != nil {
-		return false, perrors.Wrapf(err, "io copy tar reader %s", outFileName)
+		return false, fmt.Errorf("io copy tar reader %s: %w", outFileName, err)
 	}
 	if err := outFile.Close(); err != nil {
-		return false, perrors.Wrapf(err, "out file close %s", outFileName)
+		return false, fmt.Errorf("out file close %s: %w", outFileName, err)
 	}
 
 	// Set permissions
 	if options.Perm == nil {
-		_ = os.Chmod(outFileName, header.FileInfo().Mode()|0600)
+		_ = os.Chmod(outFileName, header.FileInfo().Mode()|0o600) // #nosec G703
 	}
 
 	// Set mod time from tar header
@@ -165,5 +165,8 @@ func extractNext(tarReader *tar.Reader, destFolder string, options *Options) (bo
 }
 
 func getRelativeFromFullPath(fullpath string, prefix string) string {
-	return strings.TrimPrefix(strings.ReplaceAll(strings.ReplaceAll(fullpath[len(prefix):], "\\", "/"), "//", "/"), ".")
+	return strings.TrimPrefix(
+		strings.ReplaceAll(strings.ReplaceAll(fullpath[len(prefix):], "\\", "/"), "//", "/"),
+		".",
+	)
 }

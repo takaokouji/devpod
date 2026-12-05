@@ -8,8 +8,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
-
-	"github.com/pkg/errors"
+	"strings"
 )
 
 func Chown(path string, userName string) error {
@@ -17,14 +16,15 @@ func Chown(path string, userName string) error {
 		return nil
 	}
 
-	userID, err := user.Lookup(userName)
+	uid, _ := parseUserSpec(userName)
+	userID, err := lookupUser(uid)
 	if err != nil {
-		return errors.Wrap(err, "lookup user")
+		return fmt.Errorf("lookup user: %w", err)
 	}
 
-	uid, _ := strconv.Atoi(userID.Uid)
-	gid, _ := strconv.Atoi(userID.Gid)
-	return os.Lchown(path, uid, gid)
+	uidInt, _ := strconv.Atoi(userID.Uid)
+	gidInt, _ := strconv.Atoi(userID.Gid)
+	return os.Lchown(path, uidInt, gidInt)
 }
 
 func ChownR(path string, userName string) error {
@@ -32,13 +32,14 @@ func ChownR(path string, userName string) error {
 		return nil
 	}
 
-	userID, err := user.Lookup(userName)
+	uid, _ := parseUserSpec(userName)
+	userID, err := lookupUser(uid)
 	if err != nil {
-		return errors.Wrap(err, "lookup user")
+		return fmt.Errorf("lookup user: %w", err)
 	}
 
-	uid, _ := strconv.Atoi(userID.Uid)
-	gid, _ := strconv.Atoi(userID.Gid)
+	uidInt, _ := strconv.Atoi(userID.Uid)
+	gidInt, _ := strconv.Atoi(userID.Gid)
 	return filepath.WalkDir(path, func(name string, dirEntry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -49,14 +50,11 @@ func ChownR(path string, userName string) error {
 			return nil
 		}
 
-		if IsUID(info, uint32(uid)) {
+		if IsUID(info, uint32(uidInt)) {
 			return nil
 		}
 
-		if err == nil {
-			_ = os.Lchown(name, uid, gid)
-		}
-		return err
+		return os.Lchown(name, uidInt, gidInt)
 	})
 }
 
@@ -70,7 +68,7 @@ func RenameDirectory(srcDir, dest string) error {
 }
 
 func Directory(scrDir, dest string) error {
-	if err := CreateIfNotExists(dest, 0755); err != nil {
+	if err := CreateIfNotExists(dest, 0o755); err != nil {
 		return err
 	}
 
@@ -89,7 +87,7 @@ func Directory(scrDir, dest string) error {
 
 		switch fileInfo.Mode() & os.ModeType {
 		case os.ModeDir:
-			if err := CreateIfNotExists(destPath, 0755); err != nil {
+			if err := CreateIfNotExists(destPath, 0o755); err != nil {
 				return err
 			}
 			if err := Directory(sourcePath, destPath); err != nil {
@@ -100,7 +98,7 @@ func Directory(scrDir, dest string) error {
 				return err
 			}
 		default:
-			if err := File(sourcePath, destPath, 0644); err != nil {
+			if err := File(sourcePath, destPath, 0o644); err != nil {
 				return err
 			}
 		}
@@ -130,13 +128,13 @@ func File(srcFile, dstFile string, perm os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	defer func() { _ = out.Close() }()
 
 	in, err := os.Open(srcFile)
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 
 	_, err = io.Copy(out, in)
 	if err != nil {
@@ -172,4 +170,22 @@ func Symlink(source, dest string) error {
 		return err
 	}
 	return os.Symlink(link, dest)
+}
+
+func lookupUser(uid string) (*user.User, error) {
+	userID, err := user.Lookup(uid)
+	if err != nil {
+		if _, parseErr := strconv.Atoi(uid); parseErr == nil {
+			userID, err = user.LookupId(uid)
+		}
+	}
+	return userID, err
+}
+
+func parseUserSpec(userSpec string) (string, string) {
+	parts := strings.SplitN(userSpec, ":", 2)
+	if len(parts) == 2 {
+		return parts[0], parts[1]
+	}
+	return parts[0], ""
 }

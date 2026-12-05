@@ -5,22 +5,22 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/loft-sh/devpod/cmd/flags"
-	"github.com/loft-sh/devpod/pkg/client"
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/workspace"
-	"github.com/loft-sh/log"
+	"github.com/skevetter/devpod/cmd/flags"
+	"github.com/skevetter/devpod/pkg/client"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/workspace"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-// StatusCmd holds the configuration
+// StatusCmd holds the configuration.
 type StatusCmd struct {
 	*flags.GlobalFlags
 
 	Output string
 }
 
-// NewStatusCmd creates a new destroy command
+// NewStatusCmd creates a new status command.
 func NewStatusCmd(flags *flags.GlobalFlags) *cobra.Command {
 	cmd := &StatusCmd{
 		GlobalFlags: flags,
@@ -28,16 +28,16 @@ func NewStatusCmd(flags *flags.GlobalFlags) *cobra.Command {
 	statusCmd := &cobra.Command{
 		Use:   "status [name]",
 		Short: "Retrieves the status of an existing machine",
-		RunE: func(_ *cobra.Command, args []string) error {
-			return cmd.Run(context.Background(), args)
+		RunE: func(cobraCmd *cobra.Command, args []string) error {
+			return cmd.Run(cobraCmd.Context(), args)
 		},
 	}
 
-	statusCmd.Flags().StringVar(&cmd.Output, "output", "plain", "Status shows the machine status")
+	statusCmd.Flags().StringVar(&cmd.Output, "output", "plain", "Output format: plain or json")
 	return statusCmd
 }
 
-// Run runs the command logic
+// Run runs the command logic.
 func (cmd *StatusCmd) Run(ctx context.Context, args []string) error {
 	devPodConfig, err := config.LoadConfig(cmd.Context, cmd.Provider)
 	if err != nil {
@@ -55,17 +55,29 @@ func (cmd *StatusCmd) Run(ctx context.Context, args []string) error {
 		return err
 	}
 
-	if cmd.Output == "plain" {
-		if machineStatus == client.StatusStopped {
-			log.Default.Infof("Machine '%s' is '%s', you can start it via 'devpod machine start %s'", machineClient.Machine(), machineStatus, machineClient.Machine())
-		} else if machineStatus == client.StatusBusy {
-			log.Default.Infof("Machine '%s' is '%s', which means its currently unaccessible. This is usually resolved by waiting a couple of minutes", machineClient.Machine(), machineStatus)
-		} else if machineStatus == client.StatusNotFound {
+	switch cmd.Output {
+	case "plain":
+		switch machineStatus {
+		case client.StatusStopped:
+			log.Default.Infof(
+				"Machine '%s' is '%s', you can start it via 'devpod machine start %s'",
+				machineClient.Machine(),
+				machineStatus,
+				machineClient.Machine(),
+			)
+		case client.StatusBusy:
+			log.Default.Infof(
+				"Machine '%s' is '%s', which means its currently unaccessible. "+
+					"This is usually resolved by waiting a couple of minutes",
+				machineClient.Machine(),
+				machineStatus,
+			)
+		case client.StatusNotFound:
 			log.Default.Infof("Machine '%s' is '%s'", machineClient.Machine(), machineStatus)
-		} else {
+		default:
 			log.Default.Infof("Machine '%s' is '%s'", machineClient.Machine(), machineStatus)
 		}
-	} else if cmd.Output == "json" {
+	case "json":
 		out, err := json.Marshal(struct {
 			ID       string `json:"id,omitempty"`
 			Context  string `json:"context,omitempty"`
@@ -82,8 +94,11 @@ func (cmd *StatusCmd) Run(ctx context.Context, args []string) error {
 		}
 
 		fmt.Print(string(out))
-	} else {
-		return fmt.Errorf("unexpected output format, choose either json or plain. Got %s", cmd.Output)
+	default:
+		return fmt.Errorf(
+			"unexpected output format, choose either json or plain. Got %s",
+			cmd.Output,
+		)
 	}
 
 	return nil

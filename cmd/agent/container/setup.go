@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,46 +14,38 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
-	v1 "github.com/google/go-containerregistry/pkg/v1"
-	"github.com/loft-sh/devpod/cmd/flags"
-
-	"github.com/loft-sh/devpod/pkg/agent"
-	"github.com/loft-sh/devpod/pkg/agent/tunnel"
-	"github.com/loft-sh/devpod/pkg/agent/tunnelserver"
-	"github.com/loft-sh/devpod/pkg/command"
-	"github.com/loft-sh/devpod/pkg/compress"
-	config2 "github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/copy"
-	"github.com/loft-sh/devpod/pkg/credentials"
-	"github.com/loft-sh/devpod/pkg/devcontainer/config"
-	"github.com/loft-sh/devpod/pkg/devcontainer/setup"
-	"github.com/loft-sh/devpod/pkg/dockercredentials"
-	"github.com/loft-sh/devpod/pkg/envfile"
-	"github.com/loft-sh/devpod/pkg/extract"
-	"github.com/loft-sh/devpod/pkg/git"
-	"github.com/loft-sh/devpod/pkg/ide/fleet"
-	"github.com/loft-sh/devpod/pkg/ide/jetbrains"
-	"github.com/loft-sh/devpod/pkg/ide/jupyter"
-	"github.com/loft-sh/devpod/pkg/ide/openvscode"
-	"github.com/loft-sh/devpod/pkg/ide/rstudio"
-	"github.com/loft-sh/devpod/pkg/ide/vscode"
-	provider2 "github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/devpod/pkg/single"
-	"github.com/loft-sh/devpod/pkg/ts"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
-	"github.com/sirupsen/logrus"
+	"github.com/skevetter/devpod/cmd/flags"
+	"github.com/skevetter/devpod/pkg/agent"
+	"github.com/skevetter/devpod/pkg/agent/tunnel"
+	"github.com/skevetter/devpod/pkg/agent/tunnelserver"
+	"github.com/skevetter/devpod/pkg/command"
+	"github.com/skevetter/devpod/pkg/compress"
+	config2 "github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/credentials"
+	"github.com/skevetter/devpod/pkg/devcontainer/config"
+	"github.com/skevetter/devpod/pkg/devcontainer/setup"
+	"github.com/skevetter/devpod/pkg/dockercredentials"
+	"github.com/skevetter/devpod/pkg/extract"
+	"github.com/skevetter/devpod/pkg/git"
+	"github.com/skevetter/devpod/pkg/ide/codeserver"
+	"github.com/skevetter/devpod/pkg/ide/fleet"
+	"github.com/skevetter/devpod/pkg/ide/jetbrains"
+	"github.com/skevetter/devpod/pkg/ide/jupyter"
+	"github.com/skevetter/devpod/pkg/ide/openvscode"
+	"github.com/skevetter/devpod/pkg/ide/rstudio"
+	"github.com/skevetter/devpod/pkg/ide/vscode"
+	"github.com/skevetter/devpod/pkg/ide/vscodeweb"
+	provider2 "github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/devpod/pkg/ts"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-var DockerlessImageConfigOutput = "/.dockerless/image.json"
-
-// SetupContainerCmd holds the cmd flags
+// SetupContainerCmd holds the cmd flags.
 type SetupContainerCmd struct {
 	*flags.GlobalFlags
 
@@ -66,7 +59,7 @@ type SetupContainerCmd struct {
 	WorkspaceHost          string
 }
 
-// NewSetupContainerCmd creates a new command
+// NewSetupContainerCmd creates a new command.
 func NewSetupContainerCmd(flags *flags.GlobalFlags) *cobra.Command {
 	cmd := &SetupContainerCmd{
 		GlobalFlags: flags,
@@ -75,160 +68,362 @@ func NewSetupContainerCmd(flags *flags.GlobalFlags) *cobra.Command {
 		Use:   "setup",
 		Short: "Sets up a container",
 		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, args []string) error {
-			return cmd.Run(context.Background())
+		RunE: func(cobraCmd *cobra.Command, args []string) error {
+			return cmd.Run(cobraCmd.Context())
 		},
 	}
-	setupContainerCmd.Flags().BoolVar(&cmd.StreamMounts, "stream-mounts", false, "If true, will try to stream the bind mounts from the host")
-	setupContainerCmd.Flags().BoolVar(&cmd.ChownWorkspace, "chown-workspace", false, "If DevPod should chown the workspace to the remote user")
-	setupContainerCmd.Flags().BoolVar(&cmd.InjectGitCredentials, "inject-git-credentials", false, "If DevPod should inject git credentials during setup")
-	setupContainerCmd.Flags().StringVar(&cmd.ContainerWorkspaceInfo, "container-workspace-info", "", "The container workspace info")
-	setupContainerCmd.Flags().StringVar(&cmd.SetupInfo, "setup-info", "", "The container setup info")
+	setupContainerCmd.Flags().
+		BoolVar(&cmd.StreamMounts, "stream-mounts", false, "If true, will try to stream the bind mounts from the host")
+	setupContainerCmd.Flags().
+		BoolVar(&cmd.ChownWorkspace, "chown-workspace", false, "If DevPod should chown the workspace to the remote user")
+	setupContainerCmd.Flags().
+		BoolVar(&cmd.InjectGitCredentials, "inject-git-credentials", false,
+			"If DevPod should inject git credentials during setup")
+	setupContainerCmd.Flags().
+		StringVar(&cmd.ContainerWorkspaceInfo, "container-workspace-info", "", "The container workspace info")
+	setupContainerCmd.Flags().
+		StringVar(&cmd.SetupInfo, "setup-info", "", "The container setup info")
 	setupContainerCmd.Flags().StringVar(&cmd.AccessKey, "access-key", "", "Access Key to use")
-	setupContainerCmd.Flags().StringVar(&cmd.WorkspaceHost, "workspace-host", "", "Workspace hostname to use")
+	setupContainerCmd.Flags().
+		StringVar(&cmd.WorkspaceHost, "workspace-host", "", "Workspace hostname to use")
 	setupContainerCmd.Flags().StringVar(&cmd.PlatformHost, "platform-host", "", "Platform host")
 	_ = setupContainerCmd.MarkFlagRequired("setup-info")
 	return setupContainerCmd
 }
 
-// Run runs the command logic
+type setupContext struct {
+	ctx           context.Context
+	workspaceInfo *provider2.ContainerWorkspaceInfo
+	setupInfo     *config.Result
+	tunnelClient  tunnel.TunnelClient
+	logger        log.Logger
+}
+
+// Run runs the command logic.
 func (cmd *SetupContainerCmd) Run(ctx context.Context) error {
-	// create a grpc client
-	tunnelClient, err := tunnelserver.NewTunnelClient(os.Stdin, os.Stdout, true, 0)
-	if err != nil {
-		return fmt.Errorf("error creating tunnel client: %w", err)
-	}
-
-	// create debug logger
-	logger := tunnelserver.NewTunnelLogger(ctx, tunnelClient, cmd.Debug)
-	logger.Debugf("Created logger")
-
-	// this message serves as a ping to the client
-	_, err = tunnelClient.Ping(ctx, &tunnel.Empty{})
-	if err != nil {
-		return errors.Wrap(err, "ping client")
-	}
-
-	// start setting up container
-	logger.Debugf("Start setting up container...")
-	workspaceInfo, _, err := agent.DecodeContainerWorkspaceInfo(cmd.ContainerWorkspaceInfo)
+	tunnelClient, logger, err := cmd.initializeTunnelClient(ctx)
 	if err != nil {
 		return err
+	}
+
+	// The tunnel logger forwards messages over the tunnel asynchronously, so
+	// flush before returning to make sure the final log lines (e.g. the last
+	// stderr output of a failing lifecycle hook) reach the client before the
+	// connection is torn down. ctx is still alive while this defer runs.
+	if f, ok := logger.(tunnelserver.Flusher); ok {
+		defer f.Flush()
+	}
+
+	workspaceInfo, setupInfo, err := cmd.parseWorkspaceAndSetupInfo(logger)
+	if err != nil {
+		return err
+	}
+
+	sctx := &setupContext{
+		ctx:           ctx,
+		workspaceInfo: workspaceInfo,
+		setupInfo:     setupInfo,
+		tunnelClient:  tunnelClient,
+		logger:        logger,
+	}
+
+	if err := cmd.prepareWorkspace(sctx); err != nil {
+		return err
+	}
+
+	return cmd.finalizeSetup(sctx)
+}
+
+func (cmd *SetupContainerCmd) prepareWorkspace(sctx *setupContext) error {
+	if err := cmd.syncMounts(sctx); err != nil {
+		return err
+	}
+
+	if err := agent.DockerlessBuild(agent.DockerlessBuildOptions{
+		Context:           sctx.ctx,
+		SetupInfo:         sctx.setupInfo,
+		DockerlessOptions: &sctx.workspaceInfo.Dockerless,
+		ImageConfigOutput: agent.DefaultImageConfigPath,
+		Debug:             cmd.Debug,
+		Log:               sctx.logger,
+		ConfigureCredentialsFunc: func(ctx context.Context) (string, error) {
+			serverPort, err := credentials.StartCredentialsServer(
+				ctx,
+				sctx.tunnelClient,
+				sctx.logger,
+			)
+			if err != nil {
+				return "", err
+			}
+			return dockercredentials.ConfigureCredentialsDockerless(
+				agent.DockerlessCredentialsPath,
+				serverPort,
+				sctx.logger,
+			)
+		},
+	}); err != nil {
+		return fmt.Errorf("dockerless build: %w", err)
+	}
+
+	if err := fillContainerEnv(sctx.setupInfo); err != nil {
+		return err
+	}
+
+	cleanupFunc := cmd.setupGitCredentials(
+		sctx.ctx,
+		sctx.tunnelClient,
+		sctx.logger,
+	)
+
+	// Clone repository before cleaning up git credentials
+	cloneErr := cmd.cloneRepositoryIfNeeded(
+		sctx.ctx,
+		sctx.workspaceInfo,
+		sctx.setupInfo,
+		sctx.logger,
+	)
+
+	// Clean up git credentials after cloning
+	if cleanupFunc != nil {
+		cleanupFunc()
+	}
+
+	return cloneErr
+}
+
+func (cmd *SetupContainerCmd) finalizeSetup(sctx *setupContext) error {
+	cfg := &setup.ContainerSetupConfig{
+		SetupInfo:         sctx.setupInfo,
+		ExtraWorkspaceEnv: sctx.workspaceInfo.CLIOptions.WorkspaceEnv,
+		ChownProjects:     cmd.ChownWorkspace,
+		PlatformOptions:   &sctx.workspaceInfo.CLIOptions.Platform,
+		TunnelClient:      sctx.tunnelClient,
+		Log:               sctx.logger,
+	}
+
+	if err := setup.SetupContainerPreAttach(sctx.ctx, cfg); err != nil {
+		return err
+	}
+
+	if err := cmd.installIDE(sctx.setupInfo, &sctx.workspaceInfo.IDE, sctx.logger); err != nil {
+		return err
+	}
+
+	if err := cmd.startContainerDaemon(sctx.workspaceInfo, sctx.logger); err != nil {
+		return err
+	}
+
+	// Launch postAttachCommand as a detached background process before sending
+	// the result. Once sendSetupResult returns, the client tears down the SSH
+	// tunnel which kills this process, so postAttach must already be running
+	// independently.
+	if err := cmd.startPostAttachHooks(sctx); err != nil {
+		sctx.logger.Errorf("failed to start postAttachCommand: %v", err)
+	}
+
+	return cmd.sendSetupResult(sctx.ctx, sctx.setupInfo, sctx.tunnelClient)
+}
+
+func (cmd *SetupContainerCmd) initializeTunnelClient(
+	ctx context.Context,
+) (tunnel.TunnelClient, log.Logger, error) {
+	tunnelClient, err := tunnelserver.NewTunnelClient(os.Stdin, os.Stdout, true, 0)
+	if err != nil {
+		return nil, nil, fmt.Errorf("initializing tunnel client: %w", err)
+	}
+
+	logger := tunnelserver.NewTunnelLogger(ctx, tunnelClient, cmd.Debug)
+	logger.Debugf("created logger")
+
+	if _, err := tunnelClient.Ping(ctx, &tunnel.Empty{}); err != nil {
+		return nil, nil, fmt.Errorf("ping client: %w", err)
+	}
+
+	return tunnelClient, logger, nil
+}
+
+func (cmd *SetupContainerCmd) parseWorkspaceAndSetupInfo(
+	logger log.Logger,
+) (*provider2.ContainerWorkspaceInfo, *config.Result, error) {
+	logger.Debugf("begin setting up container")
+	workspaceInfo, _, err := agent.DecodeContainerWorkspaceInfo(cmd.ContainerWorkspaceInfo)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	decompressed, err := compress.Decompress(cmd.SetupInfo)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 
 	setupInfo := &config.Result{}
-	err = json.Unmarshal([]byte(decompressed), setupInfo)
-	if err != nil {
-		return err
+	if err := json.Unmarshal([]byte(decompressed), setupInfo); err != nil {
+		return nil, nil, err
 	}
 
-	// sync mounts
-	if cmd.StreamMounts {
-		mounts := config.GetMounts(setupInfo)
-		logger.Debug("Syncing mounts... ", mounts)
-		for _, m := range mounts {
-			// If we are resetting the workspace and it's sources, always re stream the mounts
-			if !workspaceInfo.CLIOptions.Reset {
-				files, err := os.ReadDir(m.Target)
-				if err == nil && len(files) > 0 {
-					logger.Debug("Skip stream mount ", m.Target, " because it's not empty")
-					continue
-				}
-			}
+	return workspaceInfo, setupInfo, nil
+}
 
-			// stream mount
-			err = streamMount(ctx, workspaceInfo, m, tunnelClient, logger)
-			if err != nil {
-				return err
+func (cmd *SetupContainerCmd) syncMounts(sctx *setupContext) error {
+	if !cmd.StreamMounts {
+		return nil
+	}
+
+	mounts := config.GetMounts(sctx.setupInfo)
+	sctx.logger.Debugf("syncing mounts: %v", mounts)
+	for _, m := range mounts {
+		if !sctx.workspaceInfo.CLIOptions.Reset {
+			files, err := os.ReadDir(m.Target)
+			if err == nil && len(files) > 0 {
+				sctx.logger.Debugf("skip stream mount %s because it is not empty", m.Target)
+				continue
 			}
 		}
-	}
 
-	// do dockerless build
-	err = dockerlessBuild(ctx, setupInfo, &workspaceInfo.Dockerless, tunnelClient, cmd.Debug, logger)
-	if err != nil {
-		return fmt.Errorf("dockerless build: %w", err)
-	}
-
-	// fill container env
-	err = fillContainerEnv(setupInfo)
-	if err != nil {
-		return err
-	}
-
-	if cmd.InjectGitCredentials {
-		// configure git credentials
-		cancelCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		cleanupFunc, err := configureSystemGitCredentials(cancelCtx, cancel, tunnelClient, logger)
-		if err != nil {
-			logger.Errorf("Error configuring git credentials: %v", err)
-		} else {
-			defer cleanupFunc()
-		}
-	}
-
-	if b, err := workspaceInfo.PullFromInsideContainer.Bool(); err == nil && b {
-		// check if workspace folder exists and is a git repository.
-		// skip cloning if it does
-		_, err := os.Stat(filepath.Join(setupInfo.SubstitutionContext.ContainerWorkspaceFolder, ".git"))
-		if err == nil && !workspaceInfo.CLIOptions.Recreate {
-			logger.Debugf("Workspace repository already checked out %s, skipping clone", setupInfo.SubstitutionContext.ContainerWorkspaceFolder)
-		} else {
-			if err := agent.CloneRepositoryForWorkspace(ctx,
-				&workspaceInfo.Source,
-				&workspaceInfo.Agent,
-				setupInfo.SubstitutionContext.ContainerWorkspaceFolder,
-				"",
-				workspaceInfo.CLIOptions,
-				true,
-				logger,
-			); err != nil {
-				return err
-			}
-		}
-	}
-
-	// setup container
-	err = setup.SetupContainer(ctx, setupInfo, workspaceInfo.CLIOptions.WorkspaceEnv, cmd.ChownWorkspace, &workspaceInfo.CLIOptions.Platform, tunnelClient, logger)
-	if err != nil {
-		return err
-	}
-
-	// install IDE
-	err = cmd.installIDE(setupInfo, &workspaceInfo.IDE, logger)
-	if err != nil {
-		return err
-	}
-
-	// start container daemon if necessary
-	if !workspaceInfo.CLIOptions.Platform.Enabled && !workspaceInfo.CLIOptions.DisableDaemon && workspaceInfo.ContainerTimeout != "" {
-		err = single.Single("devpod.daemon.pid", func() (*exec.Cmd, error) {
-			logger.Debugf("Start DevPod Container Daemon with Inactivity Timeout %s", workspaceInfo.ContainerTimeout)
-			binaryPath, err := os.Executable()
-			if err != nil {
-				return nil, err
-			}
-
-			return exec.Command(binaryPath, "agent", "container", "daemon", "--timeout", workspaceInfo.ContainerTimeout), nil
-		})
-		if err != nil {
+		if err := streamMount(
+			sctx.ctx,
+			sctx.workspaceInfo,
+			m,
+			sctx.tunnelClient,
+			sctx.logger,
+		); err != nil {
 			return err
 		}
 	}
 
+	return nil
+}
+
+func (cmd *SetupContainerCmd) setupGitCredentials(
+	ctx context.Context,
+	tunnelClient tunnel.TunnelClient,
+	logger log.Logger,
+) func() {
+	if !cmd.InjectGitCredentials {
+		return nil
+	}
+
+	if !command.Exists("git") {
+		logger.Debugf("git not found, skipping git credentials configuration")
+		return nil
+	}
+
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cleanupFunc, err := configureSystemGitCredentials(cancelCtx, tunnelClient, logger)
+	if err != nil {
+		cancel()
+		logger.Errorf("error configuring git credentials: %v", err)
+		return nil
+	}
+
+	return func() {
+		cleanupFunc()
+		cancel()
+	}
+}
+
+func (cmd *SetupContainerCmd) cloneRepositoryIfNeeded(
+	ctx context.Context,
+	workspaceInfo *provider2.ContainerWorkspaceInfo,
+	setupInfo *config.Result,
+	logger log.Logger,
+) error {
+	b, err := workspaceInfo.PullFromInsideContainer.Bool()
+	if err != nil {
+		return fmt.Errorf("parse pullFromInsideContainer: %w", err)
+	}
+	if !b {
+		return nil
+	}
+
+	gitPath := filepath.Join(setupInfo.SubstitutionContext.ContainerWorkspaceFolder, ".git")
+	if _, err := os.Stat(gitPath); err == nil && !workspaceInfo.CLIOptions.Recreate {
+		logger.Debugf(
+			"workspace repository already checked out %s, skipping clone",
+			setupInfo.SubstitutionContext.ContainerWorkspaceFolder,
+		)
+		return nil
+	}
+
+	return agent.CloneRepositoryForWorkspace(ctx,
+		&workspaceInfo.Source,
+		&workspaceInfo.Agent,
+		setupInfo.SubstitutionContext.ContainerWorkspaceFolder,
+		"",
+		workspaceInfo.CLIOptions,
+		true,
+		logger,
+	)
+}
+
+func (cmd *SetupContainerCmd) startContainerDaemon(
+	workspaceInfo *provider2.ContainerWorkspaceInfo,
+	logger log.Logger,
+) error {
+	if workspaceInfo.CLIOptions.Platform.Enabled ||
+		workspaceInfo.CLIOptions.DisableDaemon ||
+		workspaceInfo.ContainerTimeout == "" {
+		return nil
+	}
+
+	return command.StartBackgroundOnce(config2.BinaryName+".daemon", func() (*exec.Cmd, error) {
+		logger.Debugf(
+			"start %s container daemon with inactivity timeout %s",
+			config2.BinaryName,
+			workspaceInfo.ContainerTimeout,
+		)
+		binaryPath, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+
+		//nolint:gosec // binaryPath is from os.Executable(), not user input
+		return exec.Command(
+			binaryPath,
+			"agent",
+			"container",
+			"daemon",
+			"--timeout",
+			workspaceInfo.ContainerTimeout,
+		), nil
+	})
+}
+
+func (cmd *SetupContainerCmd) startPostAttachHooks(sctx *setupContext) error {
+	if len(sctx.setupInfo.MergedConfig.PostAttachCommands) == 0 {
+		return nil
+	}
+
+	return command.StartBackgroundOnce("devpod.post-attach", func() (*exec.Cmd, error) {
+		sctx.logger.Debugf("starting postAttachCommand as background process")
+		binaryPath, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+
+		//nolint:gosec // binaryPath is from os.Executable(), not user input
+		return exec.Command(
+			binaryPath,
+			"agent",
+			"container",
+			"post-attach",
+			"--setup-info",
+			cmd.SetupInfo,
+		), nil
+	})
+}
+
+func (cmd *SetupContainerCmd) sendSetupResult(
+	ctx context.Context,
+	setupInfo *config.Result,
+	tunnelClient tunnel.TunnelClient,
+) error {
 	out, err := json.Marshal(setupInfo)
 	if err != nil {
 		return fmt.Errorf("marshal setup info: %w", err)
 	}
 
-	_, err = tunnelClient.SendResult(ctx, &tunnel.Message{Message: string(out)})
-	if err != nil {
+	if _, err := tunnelClient.SendResult(ctx, &tunnel.Message{Message: string(out)}); err != nil {
 		return fmt.Errorf("send result: %w", err)
 	}
 
@@ -247,179 +442,23 @@ func fillContainerEnv(setupInfo *config.Result) error {
 
 	// merge config
 	newMergedConfig := &config.MergedDevContainerConfig{}
-	err := config.SubstituteContainerEnv(config.ListToObject(os.Environ()), setupInfo.MergedConfig, newMergedConfig)
+	err := config.SubstituteContainerEnv(
+		config.ListToObject(os.Environ()),
+		setupInfo.MergedConfig,
+		newMergedConfig,
+	)
 	if err != nil {
-		return errors.Wrap(err, "substitute container env")
+		return fmt.Errorf("substitute container env: %w", err)
 	}
 	setupInfo.MergedConfig = newMergedConfig
 	return nil
 }
 
-func dockerlessBuild(
-	ctx context.Context,
+func (cmd *SetupContainerCmd) installIDE(
 	setupInfo *config.Result,
-	dockerlessOptions *provider2.ProviderDockerlessOptions,
-	client tunnel.TunnelClient,
-	debug bool,
+	ide *provider2.WorkspaceIDEConfig,
 	log log.Logger,
 ) error {
-	if os.Getenv("DOCKERLESS") != "true" {
-		return nil
-	}
-
-	_, err := os.Stat(DockerlessImageConfigOutput)
-	if err == nil {
-		log.Debugf("Skip dockerless build, because container was built already")
-		return nil
-	}
-
-	buildContext := os.Getenv("DOCKERLESS_CONTEXT")
-	if buildContext == "" {
-		log.Debugf("Build context is missing for dockerless build")
-		return nil
-	}
-
-	// check if build info is there
-	fallbackDir := filepath.Join(config.DevPodDockerlessBuildInfoFolder, config.DevPodContextFeatureFolder)
-	buildInfoDir := filepath.Join(buildContext, config.DevPodContextFeatureFolder)
-	_, err = os.Stat(buildInfoDir)
-	if err != nil {
-		// try to rename from fallback dir
-		err = copy.RenameDirectory(fallbackDir, buildInfoDir)
-		if err != nil {
-			return fmt.Errorf("rename dir: %w", err)
-		}
-
-		_, err = os.Stat(buildInfoDir)
-		if err != nil {
-			return fmt.Errorf("couldn't find build dir %s: %w", buildInfoDir, err)
-		}
-	}
-
-	binaryPath, err := os.Executable()
-	if err != nil {
-		return err
-	}
-
-	// configure credentials
-	if dockerlessOptions.DisableDockerCredentials != "true" {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithCancel(ctx)
-		defer cancel()
-
-		// configure the docker credentials
-		dockerCredentialsDir, err := configureDockerCredentials(ctx, cancel, client, log)
-		if err != nil {
-			log.Errorf("Error configuring docker credentials: %v", err)
-		} else {
-			defer func() {
-				_ = os.Unsetenv("DOCKER_CONFIG")
-				_ = os.RemoveAll(dockerCredentialsDir)
-			}()
-		}
-	}
-
-	// build args
-	args := []string{"build", "--ignore-path", binaryPath}
-	args = append(args, parseIgnorePaths(dockerlessOptions.IgnorePaths)...)
-	args = append(args, "--build-arg", "TARGETOS="+runtime.GOOS)
-	args = append(args, "--build-arg", "TARGETARCH="+runtime.GOARCH)
-	if dockerlessOptions.RegistryCache != "" {
-		log.Debug("Appending registry cache to dockerless build arguments ", dockerlessOptions.RegistryCache)
-		args = append(args, "--registry-cache", dockerlessOptions.RegistryCache)
-	}
-
-	// ignore mounts
-	args = append(args, "--ignore-path", setupInfo.SubstitutionContext.ContainerWorkspaceFolder)
-	for _, m := range setupInfo.MergedConfig.Mounts {
-		// check if there already, then we don't touch it
-		files, err := os.ReadDir(m.Target)
-		if err == nil && len(files) > 0 {
-			args = append(args, "--ignore-path", m.Target)
-		}
-	}
-
-	// write output to log
-	errWriter := log.Writer(logrus.InfoLevel, false)
-	defer errWriter.Close()
-
-	// start building
-	log.Infof("Start dockerless building %s %s", "/.dockerless/dockerless", strings.Join(args, " "))
-	cmd := exec.CommandContext(ctx, "/.dockerless/dockerless", args...)
-
-	if debug {
-		debugWriter := log.Writer(logrus.DebugLevel, false)
-		defer debugWriter.Close()
-		cmd.Stdout = debugWriter
-	}
-	cmd.Stderr = errWriter
-	cmd.Env = os.Environ()
-	err = cmd.Run()
-	if err != nil {
-		return err
-	}
-
-	// add container env to envfile.json
-	rawConfig, err := os.ReadFile(DockerlessImageConfigOutput)
-	if err != nil {
-		return err
-	}
-
-	// parse config file
-	configFile := &v1.ConfigFile{}
-	err = json.Unmarshal(rawConfig, configFile)
-	if err != nil {
-		return fmt.Errorf("parse container config: %w", err)
-	}
-
-	// apply env
-	envfile.MergeAndApply(config.ListToObject(configFile.Config.Env), log)
-
-	// rename build path
-	_ = os.RemoveAll(fallbackDir)
-	err = copy.RenameDirectory(buildInfoDir, fallbackDir)
-	if err != nil {
-		log.Debugf("Error renaming dir %s: %v", buildInfoDir, err)
-		return nil
-	}
-
-	return nil
-}
-
-func parseIgnorePaths(ignorePaths string) []string {
-	if strings.TrimSpace(ignorePaths) == "" {
-		return nil
-	}
-
-	retPaths := []string{}
-	splitted := strings.Split(ignorePaths, ",")
-	for _, s := range splitted {
-		retPaths = append(retPaths, "--ignore-path", strings.TrimSpace(s))
-	}
-
-	return retPaths
-}
-
-func configureDockerCredentials(
-	ctx context.Context,
-	cancel context.CancelFunc,
-	client tunnel.TunnelClient,
-	log log.Logger,
-) (string, error) {
-	serverPort, err := credentials.StartCredentialsServer(ctx, cancel, client, log)
-	if err != nil {
-		return "", err
-	}
-
-	dockerCredentials, err := dockercredentials.ConfigureCredentialsDockerless("/.dockerless/.docker", serverPort, log)
-	if err != nil {
-		return "", err
-	}
-
-	return dockerCredentials, nil
-}
-
-func (cmd *SetupContainerCmd) installIDE(setupInfo *config.Result, ide *provider2.WorkspaceIDEConfig, log log.Logger) error {
 	switch ide.Name {
 	case string(config2.IDENone):
 		return nil
@@ -435,45 +474,73 @@ func (cmd *SetupContainerCmd) installIDE(setupInfo *config.Result, ide *provider
 		return cmd.setupVSCode(setupInfo, ide.Options, vscode.FlavorCodium, log)
 	case string(config2.IDEWindsurf):
 		return cmd.setupVSCode(setupInfo, ide.Options, vscode.FlavorWindsurf, log)
+	case string(config2.IDEAntigravity):
+		return cmd.setupVSCode(setupInfo, ide.Options, vscode.FlavorAntigravity, log)
+	case string(config2.IDEBob):
+		return cmd.setupVSCode(setupInfo, ide.Options, vscode.FlavorBob, log)
 	case string(config2.IDEOpenVSCode):
 		return cmd.setupOpenVSCode(setupInfo, ide.Options, log)
+	case string(config2.IDEVSCodeWeb):
+		return cmd.setupVSCodeWeb(setupInfo, ide.Options, log)
+	case string(config2.IDECodeServer):
+		return cmd.setupCodeServer(setupInfo, ide.Options, log)
 	case string(config2.IDEGoland):
-		return jetbrains.NewGolandServer(config.GetRemoteUser(setupInfo), ide.Options, log).Install()
+		return jetbrains.NewGolandServer(config.GetRemoteUser(setupInfo), ide.Options, log).
+			Install(setupInfo)
 	case string(config2.IDERustRover):
-		return jetbrains.NewRustRoverServer(config.GetRemoteUser(setupInfo), ide.Options, log).Install()
+		return jetbrains.NewRustRoverServer(config.GetRemoteUser(setupInfo), ide.Options, log).
+			Install(setupInfo)
 	case string(config2.IDEPyCharm):
-		return jetbrains.NewPyCharmServer(config.GetRemoteUser(setupInfo), ide.Options, log).Install()
+		return jetbrains.NewPyCharmServer(config.GetRemoteUser(setupInfo), ide.Options, log).
+			Install(setupInfo)
 	case string(config2.IDEPhpStorm):
-		return jetbrains.NewPhpStorm(config.GetRemoteUser(setupInfo), ide.Options, log).Install()
+		return jetbrains.NewPhpStorm(config.GetRemoteUser(setupInfo), ide.Options, log).
+			Install(setupInfo)
 	case string(config2.IDEIntellij):
-		return jetbrains.NewIntellij(config.GetRemoteUser(setupInfo), ide.Options, log).Install()
+		return jetbrains.NewIntellij(config.GetRemoteUser(setupInfo), ide.Options, log).
+			Install(setupInfo)
 	case string(config2.IDECLion):
-		return jetbrains.NewCLionServer(config.GetRemoteUser(setupInfo), ide.Options, log).Install()
+		return jetbrains.NewCLionServer(config.GetRemoteUser(setupInfo), ide.Options, log).
+			Install(setupInfo)
 	case string(config2.IDERider):
-		return jetbrains.NewRiderServer(config.GetRemoteUser(setupInfo), ide.Options, log).Install()
+		return jetbrains.NewRiderServer(config.GetRemoteUser(setupInfo), ide.Options, log).
+			Install(setupInfo)
 	case string(config2.IDERubyMine):
-		return jetbrains.NewRubyMineServer(config.GetRemoteUser(setupInfo), ide.Options, log).Install()
+		return jetbrains.NewRubyMineServer(config.GetRemoteUser(setupInfo), ide.Options, log).
+			Install(setupInfo)
 	case string(config2.IDEWebStorm):
-		return jetbrains.NewWebStormServer(config.GetRemoteUser(setupInfo), ide.Options, log).Install()
+		return jetbrains.NewWebStormServer(config.GetRemoteUser(setupInfo), ide.Options, log).
+			Install(setupInfo)
 	case string(config2.IDEDataSpell):
-		return jetbrains.NewDataSpellServer(config.GetRemoteUser(setupInfo), ide.Options, log).Install()
+		return jetbrains.NewDataSpellServer(config.GetRemoteUser(setupInfo), ide.Options, log).
+			Install(setupInfo)
 	case string(config2.IDEFleet):
-		return fleet.NewFleetServer(config.GetRemoteUser(setupInfo), ide.Options, log).Install(setupInfo.SubstitutionContext.ContainerWorkspaceFolder)
+		return fleet.NewFleetServer(config.GetRemoteUser(setupInfo), ide.Options, log).
+			Install(setupInfo.SubstitutionContext.ContainerWorkspaceFolder)
 	case string(config2.IDEJupyterNotebook):
-		return jupyter.NewJupyterNotebookServer(setupInfo.SubstitutionContext.ContainerWorkspaceFolder, config.GetRemoteUser(setupInfo), ide.Options, log).Install()
+		return jupyter.NewJupyterNotebookServer(
+			setupInfo.SubstitutionContext.ContainerWorkspaceFolder,
+			config.GetRemoteUser(setupInfo), ide.Options, log).
+			Install()
 	case string(config2.IDERStudio):
-		err := rstudio.NewRStudioServer(setupInfo.SubstitutionContext.ContainerWorkspaceFolder, config.GetRemoteUser(setupInfo), ide.Options, log).Install()
-		if err != nil {
-			log.Errorf("could not install rstudio with error: %w", err)
-		}
+		return rstudio.NewRStudioServer(
+			setupInfo.SubstitutionContext.ContainerWorkspaceFolder,
+			config.GetRemoteUser(setupInfo), ide.Options, log).
+			Install()
 	}
 
 	return nil
 }
 
-func (cmd *SetupContainerCmd) setupVSCode(setupInfo *config.Result, ideOptions map[string]config2.OptionValue, flavor vscode.Flavor, log log.Logger) error {
-	log.Debugf("Setup %s...", flavor.DisplayName())
+func (cmd *SetupContainerCmd) setupVSCode(
+	setupInfo *config.Result,
+	ideOptions map[string]config2.OptionValue,
+	flavor vscode.Flavor,
+	log log.Logger,
+) error {
+	log.Debugf("setup %s", flavor.DisplayName())
 	vsCodeConfiguration := config.GetVSCodeConfiguration(setupInfo.MergedConfig)
+	log.Debugf("vscode settings: %v", vsCodeConfiguration.Settings)
 	settings := ""
 	if len(vsCodeConfiguration.Settings) > 0 {
 		out, err := json.Marshal(vsCodeConfiguration.Settings)
@@ -485,7 +552,14 @@ func (cmd *SetupContainerCmd) setupVSCode(setupInfo *config.Result, ideOptions m
 	}
 
 	user := config.GetRemoteUser(setupInfo)
-	err := vscode.NewVSCodeServer(vsCodeConfiguration.Extensions, settings, user, ideOptions, flavor, log).Install()
+	err := vscode.NewVSCodeServer(vscode.ServerOptions{
+		Extensions: vsCodeConfiguration.Extensions,
+		Settings:   settings,
+		UserName:   user,
+		Values:     ideOptions,
+		Flavor:     flavor,
+		Log:        log,
+	}).Install()
 	if err != nil {
 		return err
 	}
@@ -499,25 +573,35 @@ func (cmd *SetupContainerCmd) setupVSCode(setupInfo *config.Result, ideOptions m
 		return nil
 	}
 
-	return single.Single(fmt.Sprintf("%s-async.pid", flavor), func() (*exec.Cmd, error) {
-		log.Infof("Install extensions '%s' in the background", strings.Join(vsCodeConfiguration.Extensions, ","))
-		binaryPath, err := os.Executable()
-		if err != nil {
-			return nil, err
-		}
+	return command.StartBackgroundOnce(
+		fmt.Sprintf("%s-async", flavor),
+		func() (*exec.Cmd, error) {
+			log.Infof(
+				"installing extensions in the background: %s",
+				strings.Join(vsCodeConfiguration.Extensions, ","),
+			)
+			binaryPath, err := os.Executable()
+			if err != nil {
+				return nil, err
+			}
 
-		args := []string{
-			"agent", "container", "vscode-async",
-			"--setup-info", cmd.SetupInfo,
-			"--release-channel", string(flavor),
-		}
+			args := []string{
+				"agent", "container", "vscode-async",
+				"--setup-info", cmd.SetupInfo,
+				"--flavor", string(flavor),
+			}
 
-		return exec.Command(binaryPath, args...), nil
-	})
+			//nolint:gosec // binaryPath is from os.Executable(), not user input
+			return exec.Command(binaryPath, args...), nil
+		})
 }
 
-func (cmd *SetupContainerCmd) setupOpenVSCode(setupInfo *config.Result, ideOptions map[string]config2.OptionValue, log log.Logger) error {
-	log.Debugf("Setup openvscode...")
+func (cmd *SetupContainerCmd) setupOpenVSCode(
+	setupInfo *config.Result,
+	ideOptions map[string]config2.OptionValue,
+	log log.Logger,
+) error {
+	log.Debugf("setup openvscode")
 	vsCodeConfiguration := config.GetVSCodeConfiguration(setupInfo.MergedConfig)
 	settings := ""
 	if len(vsCodeConfiguration.Settings) > 0 {
@@ -530,7 +614,15 @@ func (cmd *SetupContainerCmd) setupOpenVSCode(setupInfo *config.Result, ideOptio
 	}
 
 	user := config.GetRemoteUser(setupInfo)
-	openVSCode := openvscode.NewOpenVSCodeServer(vsCodeConfiguration.Extensions, settings, user, "0.0.0.0", strconv.Itoa(openvscode.DefaultVSCodePort), ideOptions, log)
+	openVSCode := openvscode.NewOpenVSCodeServer(
+		vsCodeConfiguration.Extensions,
+		settings,
+		user,
+		"0.0.0.0",
+		strconv.Itoa(openvscode.DefaultVSCodePort),
+		ideOptions,
+		log,
+	)
 
 	// install open vscode
 	err := openVSCode.Install()
@@ -540,17 +632,27 @@ func (cmd *SetupContainerCmd) setupOpenVSCode(setupInfo *config.Result, ideOptio
 
 	// install extensions in background
 	if len(vsCodeConfiguration.Extensions) > 0 {
-		err = single.Single("openvscode-async.pid", func() (*exec.Cmd, error) {
-			log.Infof("Install extensions '%s' in the background", strings.Join(vsCodeConfiguration.Extensions, ","))
+		err = command.StartBackgroundOnce("openvscode-async", func() (*exec.Cmd, error) {
+			log.Infof(
+				"installing extensions in the background: %s",
+				strings.Join(vsCodeConfiguration.Extensions, ","),
+			)
 			binaryPath, err := os.Executable()
 			if err != nil {
 				return nil, err
 			}
 
-			return exec.Command(binaryPath, "agent", "container", "openvscode-async", "--setup-info", cmd.SetupInfo), nil
+			return exec.Command(
+				binaryPath,
+				"agent",
+				"container",
+				"openvscode-async",
+				"--setup-info",
+				cmd.SetupInfo,
+			), nil
 		})
 		if err != nil {
-			return errors.Wrap(err, "install extensions")
+			return fmt.Errorf("install extensions: %w", err)
 		}
 	}
 
@@ -558,12 +660,133 @@ func (cmd *SetupContainerCmd) setupOpenVSCode(setupInfo *config.Result, ideOptio
 	return openVSCode.Start()
 }
 
-func configureSystemGitCredentials(ctx context.Context, cancel context.CancelFunc, client tunnel.TunnelClient, log log.Logger) (func(), error) {
+//nolint:dupl // setupVSCodeWeb and setupCodeServer are intentionally parallel but use distinct IDE packages
+func (cmd *SetupContainerCmd) setupVSCodeWeb(
+	setupInfo *config.Result,
+	ideOptions map[string]config2.OptionValue,
+	log log.Logger,
+) error {
+	log.Debugf("setup vscode-web")
+	vsCodeConfiguration := config.GetVSCodeConfiguration(setupInfo.MergedConfig)
+	settings := ""
+	if len(vsCodeConfiguration.Settings) > 0 {
+		out, err := json.Marshal(vsCodeConfiguration.Settings)
+		if err != nil {
+			return err
+		}
+		settings = string(out)
+	}
+
+	user := config.GetRemoteUser(setupInfo)
+	// Bind to loopback: DevPod's tunnel dials localhost inside the container,
+	// so there's no need to expose the IDE on all container interfaces.
+	server := vscodeweb.NewVSCodeWebServer(
+		vsCodeConfiguration.Extensions,
+		settings,
+		user,
+		"127.0.0.1",
+		strconv.Itoa(vscodeweb.DefaultVSCodePort),
+		ideOptions,
+		log,
+	)
+
+	if err := server.Install(); err != nil {
+		return err
+	}
+
+	if len(vsCodeConfiguration.Extensions) > 0 {
+		err := command.StartBackgroundOnce("vscode-web-async", func() (*exec.Cmd, error) {
+			log.Infof(
+				"installing extensions in the background: %s",
+				strings.Join(vsCodeConfiguration.Extensions, ","),
+			)
+			binaryPath, err := os.Executable()
+			if err != nil {
+				return nil, err
+			}
+			//nolint:gosec // binaryPath is from os.Executable(), not user input
+			return exec.Command(
+				binaryPath, "agent", "container", "vscodeweb-async",
+				"--setup-info", cmd.SetupInfo,
+			), nil
+		})
+		if err != nil {
+			return fmt.Errorf("install extensions: %w", err)
+		}
+	}
+
+	return server.Start()
+}
+
+//nolint:dupl // setupCodeServer and setupVSCodeWeb are intentionally parallel but use distinct IDE packages
+func (cmd *SetupContainerCmd) setupCodeServer(
+	setupInfo *config.Result,
+	ideOptions map[string]config2.OptionValue,
+	log log.Logger,
+) error {
+	log.Debugf("setup code-server")
+	vsCodeConfiguration := config.GetVSCodeConfiguration(setupInfo.MergedConfig)
+	settings := ""
+	if len(vsCodeConfiguration.Settings) > 0 {
+		out, err := json.Marshal(vsCodeConfiguration.Settings)
+		if err != nil {
+			return err
+		}
+		settings = string(out)
+	}
+
+	user := config.GetRemoteUser(setupInfo)
+	// Bind to loopback: DevPod's tunnel dials localhost inside the container,
+	// and code-server runs with --auth none, so it must not be exposed on
+	// other container interfaces.
+	server := codeserver.NewCodeServerServer(
+		vsCodeConfiguration.Extensions,
+		settings,
+		user,
+		"127.0.0.1",
+		strconv.Itoa(codeserver.DefaultVSCodePort),
+		ideOptions,
+		log,
+	)
+
+	if err := server.Install(); err != nil {
+		return err
+	}
+
+	if len(vsCodeConfiguration.Extensions) > 0 {
+		err := command.StartBackgroundOnce("code-server-async", func() (*exec.Cmd, error) {
+			log.Infof(
+				"installing extensions in the background: %s",
+				strings.Join(vsCodeConfiguration.Extensions, ","),
+			)
+			binaryPath, err := os.Executable()
+			if err != nil {
+				return nil, err
+			}
+			//nolint:gosec // binaryPath is from os.Executable(), not user input
+			return exec.Command(
+				binaryPath, "agent", "container", "codeserver-async",
+				"--setup-info", cmd.SetupInfo,
+			), nil
+		})
+		if err != nil {
+			return fmt.Errorf("install extensions: %w", err)
+		}
+	}
+
+	return server.Start()
+}
+
+func configureSystemGitCredentials(
+	ctx context.Context,
+	client tunnel.TunnelClient,
+	log log.Logger,
+) (func(), error) {
 	if !command.Exists("git") {
 		return nil, errors.New("git not found")
 	}
 
-	serverPort, err := credentials.StartCredentialsServer(ctx, cancel, client, log)
+	serverPort, err := credentials.StartCredentialsServer(ctx, client, log)
 	if err != nil {
 		return nil, err
 	}
@@ -574,16 +797,19 @@ func configureSystemGitCredentials(ctx context.Context, cancel context.CancelFun
 	}
 
 	gitCredentials := fmt.Sprintf("!'%s' agent git-credentials --port %d", binaryPath, serverPort)
-	_ = os.Setenv("DEVPOD_GIT_HELPER_PORT", strconv.Itoa(serverPort))
+	_ = os.Setenv(config2.EnvGitHelperPort, strconv.Itoa(serverPort))
 
-	err = git.CommandContext(ctx, git.GetDefaultExtraEnv(false), "config", "--system", "--add", "credential.helper", gitCredentials).Run()
+	err = git.CommandContext(ctx, git.GetDefaultExtraEnv(false), "config", "--system", "--add",
+		"credential.helper", gitCredentials).
+		Run()
 	if err != nil {
 		return nil, fmt.Errorf("add git credential helper: %w", err)
 	}
 
 	cleanup := func() {
-		log.Debug("Unset setup system credential helper")
-		err = git.CommandContext(ctx, git.GetDefaultExtraEnv(false), "config", "--system", "--unset", "credential.helper").Run()
+		log.Debug("unset setup system credential helper")
+		err = git.CommandContext(ctx, git.GetDefaultExtraEnv(false), "config", "--system", "--unset", "credential.helper").
+			Run()
 		if err != nil {
 			log.Errorf("unset system credential helper %v", err)
 		}
@@ -592,7 +818,13 @@ func configureSystemGitCredentials(ctx context.Context, cancel context.CancelFun
 	return cleanup, nil
 }
 
-func streamMount(ctx context.Context, workspaceInfo *provider2.ContainerWorkspaceInfo, m *config.Mount, tunnelClient tunnel.TunnelClient, logger log.Logger) error {
+func streamMount(
+	ctx context.Context,
+	workspaceInfo *provider2.ContainerWorkspaceInfo,
+	m *config.Mount,
+	tunnelClient tunnel.TunnelClient,
+	logger log.Logger,
+) error {
 	// if we have a platform workspace socket we connect directly to it
 	if workspaceInfo.CLIOptions.Platform.Enabled {
 		// check if the runner proxy socket exists
@@ -617,19 +849,26 @@ func streamMount(ctx context.Context, workspaceInfo *provider2.ContainerWorkspac
 		if err != nil {
 			return fmt.Errorf("create request: %w", err)
 		}
-		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", workspaceInfo.CLIOptions.Platform.AccessKey))
+		req.Header.Set(
+			"Authorization",
+			fmt.Sprintf("Bearer %s", workspaceInfo.CLIOptions.Platform.AccessKey),
+		)
 
 		// send the request
 		resp, err := httpClient.Do(req)
 		if err != nil {
 			return fmt.Errorf("download workspace: %w", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 
 		// check if the response is ok
 		if resp.StatusCode != http.StatusOK {
 			body, _ := io.ReadAll(resp.Body)
-			return fmt.Errorf("download workspace: body = %s, status = %s", string(body), resp.Status)
+			return fmt.Errorf(
+				"download workspace: body = %s, status = %s",
+				string(body),
+				resp.Status,
+			)
 		}
 
 		// create progress reader
@@ -675,7 +914,7 @@ func (p *progressReader) Read(b []byte) (n int, err error) {
 	n, err = p.Reader.Read(b)
 	p.bytesRead += int64(n)
 	if time.Since(p.lastMessage) > time.Second*4 {
-		p.Log.Infof("Downloaded %.2f MB", float64(p.bytesRead)/1024/1024)
+		p.Log.Infof("downloaded %.2f MB", float64(p.bytesRead)/1024/1024)
 		p.lastMessage = time.Now()
 	}
 

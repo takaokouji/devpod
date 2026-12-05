@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/loft-sh/log"
+	"github.com/skevetter/log"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -30,11 +30,11 @@ func PortForward(
 	if err != nil {
 		return err
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 
 	return portForwarding(
 		ctx, client, listener,
-		localNetwork, localAddr, remoteNetwork, remoteAddr,
+		localAddr, remoteNetwork, remoteAddr,
 		exitAfterTimeout, log, forward,
 	)
 }
@@ -50,11 +50,11 @@ func ReversePortForward(
 	if err != nil {
 		return err
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 
 	return portForwarding(
 		ctx, client, listener,
-		remoteNetwork, remoteAddr, localNetwork, localAddr,
+		remoteAddr, localNetwork, localAddr,
 		exitAfterTimeout, log, reverseForward,
 	)
 }
@@ -63,7 +63,7 @@ func portForwarding(
 	ctx context.Context,
 	client *ssh.Client,
 	listener net.Listener,
-	srcNetwork, srcAddr, dstNetwork, dstAddr string,
+	srcAddr, dstNetwork, dstAddr string,
 	exitAfterTimeout time.Duration,
 	log log.Logger,
 	forwardFn ForwardingFunction,
@@ -80,7 +80,10 @@ func portForwarding(
 	}()
 
 	counter := newConnectionCounter(ctx, exitAfterTimeout, func() {
-		log.Fatal("Stopping devpod up, because it stayed idle for a while. You can disable this via 'devpod context set-options -o EXIT_AFTER_TIMEOUT=false'")
+		log.Fatal(
+			"Stopping devpod up, because it stayed idle for a while. " +
+				"You can disable this via 'devpod context set-options -o EXIT_AFTER_TIMEOUT=false'",
+		)
 	}, srcAddr, log)
 	for {
 		// waiting for a new connection
@@ -113,31 +116,29 @@ func forward(
 		log.Debugf("error dialing remote: %v", err)
 		return
 	}
-	defer sshConn.Close()
+	defer func() { _ = sshConn.Close() }()
 
 	// Copy localConn.Reader to sshConn.Writer
 	waitGroup := sync.WaitGroup{}
 	go func() {
 		defer waitGroup.Done()
-		defer sshConn.Close()
+		defer func() { _ = sshConn.Close() }()
 
 		_, err = io.Copy(sshConn, localConn)
 		if err != nil {
 			log.Debugf("error copying to remote: %v", err)
 		}
 	}()
-	waitGroup.Add(1)
 
 	// Copy sshConn.Reader to localConn.Writer
-	go func() {
-		defer waitGroup.Done()
-		defer localConn.Close()
+	waitGroup.Go(func() {
+		defer func() { _ = localConn.Close() }()
 
 		_, err = io.Copy(localConn, sshConn)
 		if err != nil {
 			log.Debugf("error copying to local: %v", err)
 		}
-	}()
+	})
 	waitGroup.Add(1)
 	waitGroup.Wait()
 }
@@ -154,31 +155,29 @@ func reverseForward(
 		log.Debugf("error dialing remote: %v", err)
 		return
 	}
-	defer localConn.Close()
+	defer func() { _ = localConn.Close() }()
 
 	// Copy localConn.Reader to sshConn.Writer
 	waitGroup := sync.WaitGroup{}
 	go func() {
 		defer waitGroup.Done()
-		defer localConn.Close()
+		defer func() { _ = localConn.Close() }()
 
 		_, err = io.Copy(localConn, remoteConn)
 		if err != nil {
 			log.Debugf("error copying to local: %v", err)
 		}
 	}()
-	waitGroup.Add(1)
 
 	// Copy sshConn.Reader to localConn.Writer
-	go func() {
-		defer waitGroup.Done()
-		defer remoteConn.Close()
+	waitGroup.Go(func() {
+		defer func() { _ = remoteConn.Close() }()
 
 		_, err = io.Copy(remoteConn, localConn)
 		if err != nil {
 			log.Debugf("error copying to remote: %v", err)
 		}
-	}()
+	})
 	waitGroup.Add(1)
 	waitGroup.Wait()
 }

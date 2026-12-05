@@ -70,12 +70,14 @@ export const Terminal = forwardRef<TTerminalRef, TTerminalProps>(function T(
         disableStdin: true,
         cursorBlink: false,
         fontSize: remToPx(fontSize),
+        fontFamily:
+          '"JetBrains Mono", "SF Mono", Consolas, "Ubuntu Mono", "DejaVu Sans Mono", "Liberation Mono", monospace',
       })
       terminalRef.current = terminal
 
-      terminal.attachCustomKeyEventHandler(event => {
-        return !(event.type === "keydown" && event.key === "c" && event.ctrlKey);
-      });
+      terminal.attachCustomKeyEventHandler((event) => {
+        return !(event.type === "keydown" && event.key === "c" && event.ctrlKey)
+      })
 
       const loadAddon = <T extends ITerminalAddon>(
         AddonClass: new () => T,
@@ -146,68 +148,62 @@ export const Terminal = forwardRef<TTerminalRef, TTerminalProps>(function T(
   }, [])
 
   useEffect(() => {
-    let maybeTheme = terminalRef.current?.options.theme
-    if (exists(maybeTheme)) {
-      maybeTheme = terminalTheme
+    if (exists(terminalRef.current?.options.theme)) {
+      terminalRef.current.options.theme = terminalTheme
     }
   }, [terminalTheme])
 
   useEffect(() => {
-    let maybeFontSize = terminalRef.current?.options.fontSize
-    if (exists(maybeFontSize)) {
-      maybeFontSize = remToPx(fontSize)
+    if (exists(terminalRef.current?.options.fontSize)) {
+      terminalRef.current.options.fontSize = remToPx(fontSize)
     }
   }, [fontSize])
 
-  useImperativeHandle(
-    ref,
-    () => {
-      return {
-        clear() {
-          terminalRef.current?.clear()
-        },
-        write(data) {
-          terminalRef.current?.write(data)
-          termFitRef.current?.fit()
-        },
-        writeln(data) {
-          terminalRef.current?.writeln(data)
-          termFitRef.current?.fit()
-        },
-        highlight(row: number, startCol: number, len: number, color: string, invertText: boolean) {
-          const terminal = terminalRef.current
+  useImperativeHandle(ref, () => {
+    return {
+      clear() {
+        terminalRef.current?.clear()
+      },
+      write(data) {
+        terminalRef.current?.write(data)
+        termFitRef.current?.fit()
+      },
+      writeln(data) {
+        terminalRef.current?.writeln(data)
+        termFitRef.current?.fit()
+      },
+      highlight(row: number, startCol: number, len: number, color: string, invertText: boolean) {
+        const terminal = terminalRef.current
 
-          if (!terminal) {
-            return undefined
-          }
+        if (!terminal) {
+          return undefined
+        }
 
-          const rowRelative = -terminal.buffer.active.baseY - terminal.buffer.active.cursorY + row
+        const rowRelative = -terminal.buffer.active.baseY - terminal.buffer.active.cursorY + row
 
-          const marker = terminal.registerMarker(rowRelative)
-          const decoration = terminal.registerDecoration({
-            marker,
-            x: startCol,
-            width: len,
-            backgroundColor: color,
-            foregroundColor: invertText ? "#000000" : "#FFFFFF",
-            layer: "top",
-            overviewRulerOptions: {
-              color: color,
-            },
-          })
+        const marker = terminal.registerMarker(rowRelative)
+        const decoration = terminal.registerDecoration({
+          marker,
+          x: startCol,
+          width: len,
+          backgroundColor: color,
+          foregroundColor: invertText ? "#000000" : "#FFFFFF",
+          layer: "top",
+          overviewRulerOptions: {
+            color: color,
+          },
+        })
 
-          return () => {
-            marker.dispose()
-            decoration?.dispose()
-          }
-        },
-        getTerminal() {
-          return terminalRef.current
-        },
-      }
-    },
-    [terminalRef]
-  )
+        return () => {
+          marker.dispose()
+          decoration?.dispose()
+        }
+      },
+      getTerminal() {
+        return terminalRef.current
+      },
+    }
+  }, [terminalRef])
 
   return (
     <Box width="full" height="full">
@@ -244,6 +240,12 @@ export const Terminal = forwardRef<TTerminalRef, TTerminalProps>(function T(
             &::-webkit-scrollbar {
               width: 6px;
             }
+          }
+          .xterm-screen {
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+            text-rendering: optimizeLegibility;
+            font-variant-ligatures: none;
           }
         `}
       />

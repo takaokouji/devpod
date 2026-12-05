@@ -2,14 +2,14 @@ package tunnel
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 
-	devssh "github.com/loft-sh/devpod/pkg/ssh"
-	"github.com/pkg/errors"
+	devssh "github.com/skevetter/devpod/pkg/ssh"
 )
 
-// Tunnel defines the function to create an "outer" tunnel
+// Tunnel defines the function to create an "outer" tunnel.
 type Tunnel func(ctx context.Context, stdin io.Reader, stdout io.Writer) error
 
 // NewTunnel creates a tunnel to the devcontainer using generic functions to establish the "outer" and "inner" tunnel, used by proxy clients
@@ -29,8 +29,8 @@ func NewTunnel(ctx context.Context, tunnel Tunnel, handler Handler) error {
 	if err != nil {
 		return err
 	}
-	defer stdoutWriter.Close()
-	defer stdinWriter.Close()
+	defer func() { _ = stdoutWriter.Close() }()
+	defer func() { _ = stdinWriter.Close() }()
 
 	// start ssh proxy
 	outerTunnelChan := make(chan error, 1)
@@ -46,7 +46,7 @@ func NewTunnel(ctx context.Context, tunnel Tunnel, handler Handler) error {
 			innerTunnelChan <- err
 			return
 		}
-		defer sshClient.Close()
+		defer func() { _ = sshClient.Close() }()
 		defer cancel()
 
 		// start ssh tunnel
@@ -56,8 +56,8 @@ func NewTunnel(ctx context.Context, tunnel Tunnel, handler Handler) error {
 	// wait for result
 	select {
 	case err := <-innerTunnelChan:
-		return errors.Wrap(err, "inner tunnel")
+		return fmt.Errorf("inner tunnel: %w", err)
 	case err := <-outerTunnelChan:
-		return errors.Wrap(err, "outer tunnel")
+		return fmt.Errorf("outer tunnel: %w", err)
 	}
 }

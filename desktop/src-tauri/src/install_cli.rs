@@ -5,7 +5,6 @@ use std::str::Lines;
 use std::{env, path::PathBuf};
 use thiserror::Error;
 use std::fs;
-use log::{info,debug};
 
 #[derive(Error, Debug)]
 #[allow(dead_code)]
@@ -46,7 +45,7 @@ pub fn install_cli(app_handle: AppHandle, force: bool) -> Result<(), InstallCLIE
     }
 }
 
-// The path to the `devpod-cli` binary/executable. If bundled correctly, will be placed next to the desktop app executable.
+// The path to the `devpod` binary/executable. If bundled correctly, will be placed next to the desktop app executable.
 fn get_cli_path() -> Result<PathBuf, std::io::Error> {
     let mut exe_path = env::current_exe()?;
     exe_path.pop();
@@ -64,7 +63,7 @@ fn install(_app_handle: AppHandle, force: bool) -> Result<(), InstallCLIError> {
 
     let cli_path = get_cli_path().map_err(InstallCLIError::NoExePath)?;
 
-    // The binary we ship with is `devpod-cli`, but we want to link it to `devpod` so that users can just run `devpod` in their terminal
+    // The binary we ship with is `devpod`, which users can run directly in their terminal
     let mut target_paths: Vec<PathBuf> = vec![];
 
     // /usr/local/bin/devpod
@@ -96,7 +95,7 @@ fn install(_app_handle: AppHandle, force: bool) -> Result<(), InstallCLIError> {
 
         // create .local/bin if necessary
         if let Some(path) = user_local_bin.clone().parent() {
-            fs::create_dir_all(path);
+            let _ = fs::create_dir_all(path);
         }
 
         target_paths.push(user_local_bin);
@@ -131,12 +130,7 @@ fn install(_app_handle: AppHandle, force: bool) -> Result<(), InstallCLIError> {
             target_path.to_string_lossy()
         );
 
-        let mut is_flatpak = false;
-
-        match env::var("FLATPAK_ID") {
-            Ok(_) => is_flatpak = true,
-            Err(_) => is_flatpak = false,
-        }
+        let is_flatpak = env::var("FLATPAK_ID").is_ok();
 
         if is_flatpak {
             match copy(cli_path.clone(), &target_path)

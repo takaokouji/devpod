@@ -8,8 +8,7 @@ import (
 	"os"
 	"strings"
 
-	devpodhttp "github.com/loft-sh/devpod/pkg/http"
-	"github.com/pkg/errors"
+	devpodhttp "github.com/skevetter/devpod/pkg/http"
 	"github.com/spf13/cobra"
 )
 
@@ -21,21 +20,23 @@ type RequestCmd struct {
 	FailOnErrorCode bool
 }
 
-// NewRequestCmd creates a new ssh command
+// NewRequestCmd creates a new ssh command.
 func NewRequestCmd() *cobra.Command {
 	cmd := &RequestCmd{}
 	requestCmd := &cobra.Command{
 		Use:   "request",
 		Short: "Executes a http(s) request",
-		RunE: func(_ *cobra.Command, args []string) error {
-			return cmd.Run(context.Background(), args)
+		RunE: func(cobraCmd *cobra.Command, args []string) error {
+			return cmd.Run(cobraCmd.Context(), args)
 		},
 	}
 
 	requestCmd.Flags().StringVarP(&cmd.Data, "data", "d", "", "Request Data")
 	requestCmd.Flags().StringVarP(&cmd.Method, "request", "X", "GET", "Request Type")
 	requestCmd.Flags().StringSliceVarP(&cmd.Headers, "header", "H", []string{}, "Extra Headers")
-	requestCmd.Flags().BoolVar(&cmd.FailOnErrorCode, "fail-on-error-code", true, "Let this command fail if the remote is returning an error code")
+	requestCmd.Flags().
+		BoolVar(&cmd.FailOnErrorCode, "fail-on-error-code", true,
+			"Let this command fail if the remote is returning an error code")
 	return requestCmd
 }
 
@@ -52,10 +53,18 @@ func (cmd *RequestCmd) Run(ctx context.Context, args []string) error {
 			return fmt.Errorf("unexpected header '%s', expected form 'HEADER: VALUE'", header)
 		}
 
-		httpHeader.Add(strings.TrimSpace(splitted[0]), strings.TrimSpace(strings.Join(splitted[1:], ":")))
+		httpHeader.Add(
+			strings.TrimSpace(splitted[0]),
+			strings.TrimSpace(strings.Join(splitted[1:], ":")),
+		)
 	}
 
-	request, err := http.NewRequest(cmd.Method, args[0], strings.NewReader(cmd.Data))
+	request, err := http.NewRequestWithContext(
+		ctx,
+		cmd.Method,
+		args[0],
+		strings.NewReader(cmd.Data),
+	)
 	if err != nil {
 		return err
 	}
@@ -65,7 +74,7 @@ func (cmd *RequestCmd) Run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 300 {
 		out, _ := io.ReadAll(resp.Body)
@@ -75,7 +84,7 @@ func (cmd *RequestCmd) Run(ctx context.Context, args []string) error {
 
 	_, err = io.Copy(os.Stdout, resp.Body)
 	if err != nil {
-		return errors.Wrap(err, "read response")
+		return fmt.Errorf("read response: %w", err)
 	}
 
 	return nil

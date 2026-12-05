@@ -9,10 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/skevetter/devpod/pkg/config"
 )
 
 func GetSocketAddr(providerName string) string {
-	return filepath.Join("/tmp", fmt.Sprintf("devpod-%s.sock", providerName))
+	return filepath.Join("/tmp", fmt.Sprintf(config.BinaryName+"-%s.sock", providerName))
 }
 
 func Dial(addr string) (net.Conn, error) {
@@ -22,7 +24,7 @@ func Dial(addr string) (net.Conn, error) {
 func listen(addr string) (net.Listener, error) {
 	conn, err := net.Dial("unix", addr)
 	if err == nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, fmt.Errorf("%s: address already in use", addr)
 	}
 	_ = os.Remove(addr)

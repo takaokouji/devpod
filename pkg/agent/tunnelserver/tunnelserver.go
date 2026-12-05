@@ -11,27 +11,36 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/loft-sh/api/v4/pkg/devpod"
-	"github.com/loft-sh/devpod/pkg/agent/tunnel"
-	"github.com/loft-sh/devpod/pkg/devcontainer/config"
-	"github.com/loft-sh/devpod/pkg/dockercredentials"
-	"github.com/loft-sh/devpod/pkg/extract"
-	"github.com/loft-sh/devpod/pkg/gitcredentials"
-	"github.com/loft-sh/devpod/pkg/gitsshsigning"
-	"github.com/loft-sh/devpod/pkg/gpg"
-	"github.com/loft-sh/devpod/pkg/loftconfig"
-	"github.com/loft-sh/devpod/pkg/netstat"
-	"github.com/loft-sh/devpod/pkg/platform"
-	provider2 "github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/devpod/pkg/stdio"
-	"github.com/loft-sh/log"
 	"github.com/moby/patternmatcher/ignorefile"
-	perrors "github.com/pkg/errors"
+	"github.com/skevetter/api/pkg/devsy"
+	"github.com/skevetter/devpod/pkg/agent/tunnel"
+	pkgconfig "github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/devcontainer/config"
+	"github.com/skevetter/devpod/pkg/dockercredentials"
+	"github.com/skevetter/devpod/pkg/extract"
+	"github.com/skevetter/devpod/pkg/gitcredentials"
+	"github.com/skevetter/devpod/pkg/gitsshsigning"
+	"github.com/skevetter/devpod/pkg/gpg"
+	"github.com/skevetter/devpod/pkg/loftconfig"
+	"github.com/skevetter/devpod/pkg/netstat"
+	"github.com/skevetter/devpod/pkg/platform"
+	provider2 "github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/devpod/pkg/stdio"
+	"github.com/skevetter/log"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/reflection"
 )
 
-func RunServicesServer(ctx context.Context, reader io.Reader, writer io.WriteCloser, allowGitCredentials, allowDockerCredentials bool, forwarder netstat.Forwarder, workspace *provider2.Workspace, log log.Logger, options ...Option) error {
+func RunServicesServer(
+	ctx context.Context,
+	reader io.Reader,
+	writer io.WriteCloser,
+	allowGitCredentials, allowDockerCredentials bool,
+	forwarder netstat.Forwarder,
+	workspace *provider2.Workspace,
+	log log.Logger,
+	options ...Option,
+) error {
 	opts := append(options, []Option{
 		WithForwarder(forwarder),
 		WithAllowGitCredentials(allowGitCredentials),
@@ -43,7 +52,15 @@ func RunServicesServer(ctx context.Context, reader io.Reader, writer io.WriteClo
 	return tunnelServ.Run(ctx, reader, writer)
 }
 
-func RunUpServer(ctx context.Context, reader io.Reader, writer io.WriteCloser, allowGitCredentials, allowDockerCredentials bool, workspace *provider2.Workspace, log log.Logger, options ...Option) (*config.Result, error) {
+func RunUpServer(
+	ctx context.Context,
+	reader io.Reader,
+	writer io.WriteCloser,
+	allowGitCredentials, allowDockerCredentials bool,
+	workspace *provider2.Workspace,
+	log log.Logger,
+	options ...Option,
+) (*config.Result, error) {
 	opts := append(options, []Option{
 		WithWorkspace(workspace),
 		WithAllowGitCredentials(allowGitCredentials),
@@ -54,7 +71,15 @@ func RunUpServer(ctx context.Context, reader io.Reader, writer io.WriteCloser, a
 	return tunnelServ.RunWithResult(ctx, reader, writer)
 }
 
-func RunSetupServer(ctx context.Context, reader io.Reader, writer io.WriteCloser, allowGitCredentials, allowDockerCredentials bool, mounts []*config.Mount, log log.Logger, options ...Option) (*config.Result, error) {
+func RunSetupServer(
+	ctx context.Context,
+	reader io.Reader,
+	writer io.WriteCloser,
+	allowGitCredentials, allowDockerCredentials bool,
+	mounts []*config.Mount,
+	log log.Logger,
+	options ...Option,
+) (*config.Result, error) {
 	opts := append(options, []Option{
 		WithMounts(mounts),
 		WithAllowGitCredentials(allowGitCredentials),
@@ -93,10 +118,14 @@ type tunnelServer struct {
 	workspace              *provider2.Workspace
 	log                    log.Logger
 
-	platformOptions *devpod.PlatformOptions
+	platformOptions *devsy.PlatformOptions
 }
 
-func (t *tunnelServer) RunWithResult(ctx context.Context, reader io.Reader, writer io.WriteCloser) (*config.Result, error) {
+func (t *tunnelServer) RunWithResult(
+	ctx context.Context,
+	reader io.Reader,
+	writer io.WriteCloser,
+) (*config.Result, error) {
 	lis := stdio.NewStdioListener(reader, writer, false)
 	s := grpc.NewServer()
 	tunnel.RegisterTunnelServer(s, t)
@@ -119,7 +148,10 @@ func (t *tunnelServer) Run(ctx context.Context, reader io.Reader, writer io.Writ
 	return err
 }
 
-func (t *tunnelServer) ForwardPort(ctx context.Context, portRequest *tunnel.ForwardPortRequest) (*tunnel.ForwardPortResponse, error) {
+func (t *tunnelServer) ForwardPort(
+	ctx context.Context,
+	portRequest *tunnel.ForwardPortRequest,
+) (*tunnel.ForwardPortResponse, error) {
 	if t.forwarder == nil {
 		return nil, fmt.Errorf("cannot forward ports")
 	}
@@ -131,7 +163,11 @@ func (t *tunnelServer) ForwardPort(ctx context.Context, portRequest *tunnel.Forw
 
 	return &tunnel.ForwardPortResponse{}, nil
 }
-func (t *tunnelServer) StopForwardPort(ctx context.Context, portRequest *tunnel.StopForwardPortRequest) (*tunnel.StopForwardPortResponse, error) {
+
+func (t *tunnelServer) StopForwardPort(
+	ctx context.Context,
+	portRequest *tunnel.StopForwardPortRequest,
+) (*tunnel.StopForwardPortResponse, error) {
 	if t.forwarder == nil {
 		return nil, fmt.Errorf("cannot forward ports")
 	}
@@ -144,7 +180,10 @@ func (t *tunnelServer) StopForwardPort(ctx context.Context, portRequest *tunnel.
 	return &tunnel.StopForwardPortResponse{}, nil
 }
 
-func (t *tunnelServer) DockerCredentials(ctx context.Context, message *tunnel.Message) (*tunnel.Message, error) {
+func (t *tunnelServer) DockerCredentials(
+	ctx context.Context,
+	message *tunnel.Message,
+) (*tunnel.Message, error) {
 	if !t.allowDockerCredentials {
 		return nil, fmt.Errorf("docker credentials forbidden")
 	}
@@ -185,7 +224,11 @@ func (t *tunnelServer) DockerCredentials(ctx context.Context, message *tunnel.Me
 }
 
 func (t *tunnelServer) GitUser(ctx context.Context, empty *tunnel.Empty) (*tunnel.Message, error) {
-	gitUser, err := gitcredentials.GetUser("")
+	workingDir := ""
+	if t.workspace != nil {
+		workingDir = t.workspace.Source.LocalFolder
+	}
+	gitUser, err := gitcredentials.GetUser("", workingDir)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +243,15 @@ func (t *tunnelServer) GitUser(ctx context.Context, empty *tunnel.Empty) (*tunne
 	}, nil
 }
 
-func (t *tunnelServer) GitCredentials(ctx context.Context, message *tunnel.Message) (*tunnel.Message, error) {
+func (t *tunnelServer) GitCredentials(
+	ctx context.Context,
+	message *tunnel.Message,
+) (*tunnel.Message, error) {
+	t.log.Debugf(
+		"getting git credentials: allowGitCredentials=%v, workspaceIsNil=%v",
+		t.allowGitCredentials,
+		t.workspace == nil,
+	)
 	if !t.allowGitCredentials {
 		return nil, fmt.Errorf("git credentials forbidden")
 	}
@@ -208,11 +259,13 @@ func (t *tunnelServer) GitCredentials(ctx context.Context, message *tunnel.Messa
 	credentials := &gitcredentials.GitCredentials{}
 	err := json.Unmarshal([]byte(message.Message), credentials)
 	if err != nil {
-		return nil, perrors.Wrap(err, "decode git credentials request")
+		return nil, fmt.Errorf("decode git credentials request: %w", err)
 	}
 
 	if t.platformOptions != nil && t.platformOptions.Enabled {
-		gitHttpCredentials := append(t.platformOptions.UserCredentials.GitHttp, t.platformOptions.ProjectCredentials.GitHttp...)
+		gitHttpCredentials := append(
+			t.platformOptions.UserCredentials.GitHttp,
+			t.platformOptions.ProjectCredentials.GitHttp...)
 		if len(gitHttpCredentials) > 0 {
 			if len(gitHttpCredentials) == 1 {
 				credentials.Username = gitHttpCredentials[0].User
@@ -230,7 +283,7 @@ func (t *tunnelServer) GitCredentials(ctx context.Context, message *tunnel.Messa
 			}
 		}
 	} else {
-		if t.workspace.Source.GitRepository != "" {
+		if t.workspace != nil && t.workspace.Source.GitRepository != "" {
 			path, err := gitcredentials.GetHTTPPath(ctx, gitcredentials.GetHttpPathParameters{
 				Host:        credentials.Host,
 				Protocol:    credentials.Protocol,
@@ -240,14 +293,16 @@ func (t *tunnelServer) GitCredentials(ctx context.Context, message *tunnel.Messa
 			if err != nil {
 				return nil, fmt.Errorf("get http path: %w", err)
 			}
-			// Set the credentials `path` field to the path component of the git repository URL.
+			// Set the credentials `path` field to the path component of the Git repository URL.
 			// This allows downstream credential helpers to figure out which passwords needs to be fetched
 			credentials.Path = path
+		} else {
+			t.log.Warn("workspace is not available for git credentials")
 		}
 
 		response, err := gitcredentials.GetCredentials(credentials)
 		if err != nil {
-			return nil, perrors.Wrap(err, "get git response")
+			return nil, fmt.Errorf("get git response: %w", err)
 		}
 		credentials = response
 	}
@@ -260,16 +315,19 @@ func (t *tunnelServer) GitCredentials(ctx context.Context, message *tunnel.Messa
 	return &tunnel.Message{Message: string(out)}, nil
 }
 
-func (t *tunnelServer) GitSSHSignature(ctx context.Context, message *tunnel.Message) (*tunnel.Message, error) {
+func (t *tunnelServer) GitSSHSignature(
+	ctx context.Context,
+	message *tunnel.Message,
+) (*tunnel.Message, error) {
 	signatureRequest := &gitsshsigning.GitSSHSignatureRequest{}
 	err := json.Unmarshal([]byte(message.Message), signatureRequest)
 	if err != nil {
-		return nil, perrors.Wrap(err, "git ssh sign request")
+		return nil, fmt.Errorf("git ssh sign request: %w", err)
 	}
 
 	signatureResponse, err := signatureRequest.Sign()
 	if err != nil {
-		return nil, perrors.Wrap(err, "get git ssh signature")
+		return nil, fmt.Errorf("get git ssh signature: %w", err)
 	}
 
 	out, err := json.Marshal(signatureResponse)
@@ -280,11 +338,14 @@ func (t *tunnelServer) GitSSHSignature(ctx context.Context, message *tunnel.Mess
 	return &tunnel.Message{Message: string(out)}, nil
 }
 
-func (t *tunnelServer) LoftConfig(ctx context.Context, message *tunnel.Message) (*tunnel.Message, error) {
+func (t *tunnelServer) LoftConfig(
+	ctx context.Context,
+	message *tunnel.Message,
+) (*tunnel.Message, error) {
 	loftConfigRequest := &loftconfig.LoftConfigRequest{}
 	err := json.Unmarshal([]byte(message.Message), loftConfigRequest)
 	if err != nil {
-		return nil, perrors.Wrap(err, "loft platform config request")
+		return nil, fmt.Errorf("loft platform config request: %w", err)
 	}
 
 	var response *loftconfig.LoftConfigResponse
@@ -308,7 +369,10 @@ func (t *tunnelServer) LoftConfig(ctx context.Context, message *tunnel.Message) 
 	return &tunnel.Message{Message: string(out)}, nil
 }
 
-func (t *tunnelServer) KubeConfig(ctx context.Context, message *tunnel.Message) (*tunnel.Message, error) {
+func (t *tunnelServer) KubeConfig(
+	ctx context.Context,
+	message *tunnel.Message,
+) (*tunnel.Message, error) {
 	if !t.allowKubeConfig {
 		return nil, fmt.Errorf("kube config forbidden")
 	}
@@ -321,7 +385,10 @@ func (t *tunnelServer) KubeConfig(ctx context.Context, message *tunnel.Message) 
 	return &tunnel.Message{Message: string(kubeConfig)}, nil
 }
 
-func (t *tunnelServer) GPGPublicKeys(ctx context.Context, message *tunnel.Message) (*tunnel.Message, error) {
+func (t *tunnelServer) GPGPublicKeys(
+	ctx context.Context,
+	message *tunnel.Message,
+) (*tunnel.Message, error) {
 	rawPubKeys, err := gpg.GetHostPubKey()
 	if err != nil {
 		return nil, fmt.Errorf("get gpg host public keys: %w", err)
@@ -332,7 +399,10 @@ func (t *tunnelServer) GPGPublicKeys(ctx context.Context, message *tunnel.Messag
 	return &tunnel.Message{Message: pubKeyArgument}, nil
 }
 
-func (t *tunnelServer) SendResult(ctx context.Context, result *tunnel.Message) (*tunnel.Empty, error) {
+func (t *tunnelServer) SendResult(
+	ctx context.Context,
+	result *tunnel.Message,
+) (*tunnel.Empty, error) {
 	parsedResult := &config.Result{}
 	err := json.Unmarshal([]byte(result.Message), parsedResult)
 	if err != nil {
@@ -344,29 +414,36 @@ func (t *tunnelServer) SendResult(ctx context.Context, result *tunnel.Message) (
 }
 
 func (t *tunnelServer) Ping(context.Context, *tunnel.Empty) (*tunnel.Empty, error) {
-	t.log.Debugf("Received ping from agent")
+	t.log.Debug("received ping from agent")
 	return &tunnel.Empty{}, nil
 }
 
 func (t *tunnelServer) Log(ctx context.Context, message *tunnel.LogMessage) (*tunnel.Empty, error) {
-	if message.LogLevel == tunnel.LogLevel_DEBUG {
+	switch message.LogLevel {
+	case tunnel.LogLevel_DEBUG:
 		t.log.Debug(strings.TrimSpace(message.Message))
-	} else if message.LogLevel == tunnel.LogLevel_INFO {
+	case tunnel.LogLevel_INFO:
 		t.log.Info(strings.TrimSpace(message.Message))
-	} else if message.LogLevel == tunnel.LogLevel_WARNING {
+	case tunnel.LogLevel_WARNING:
 		t.log.Warn(strings.TrimSpace(message.Message))
-	} else if message.LogLevel == tunnel.LogLevel_ERROR {
+	case tunnel.LogLevel_ERROR:
 		t.log.Error(strings.TrimSpace(message.Message))
-	} else if message.LogLevel == tunnel.LogLevel_DONE {
+	case tunnel.LogLevel_DONE:
 		t.log.Done(strings.TrimSpace(message.Message))
 	}
 
 	return &tunnel.Empty{}, nil
 }
 
-func (t *tunnelServer) StreamWorkspace(message *tunnel.Empty, stream tunnel.Tunnel_StreamWorkspaceServer) error {
+func (t *tunnelServer) StreamWorkspace(
+	message *tunnel.Empty,
+	stream tunnel.Tunnel_StreamWorkspaceServer,
+) error {
 	if t.platformOptions != nil && t.platformOptions.Enabled && !t.allowPlatformOptions {
-		return fmt.Errorf("streaming workspace from local computer to platform workspace is not supported. Please specify a git repository to clone instead")
+		return fmt.Errorf(
+			"streaming workspace from local computer to platform workspace is not supported. " +
+				"Please specify a Git repository to clone instead",
+		)
 	}
 	if t.workspace == nil {
 		return fmt.Errorf("workspace is nil")
@@ -374,11 +451,11 @@ func (t *tunnelServer) StreamWorkspace(message *tunnel.Empty, stream tunnel.Tunn
 
 	// Get .devpodignore files to exclude
 	excludes := []string{}
-	f, err := os.Open(filepath.Join(t.workspace.Source.LocalFolder, ".devpodignore"))
+	f, err := os.Open(filepath.Join(t.workspace.Source.LocalFolder, pkgconfig.IgnoreFileName))
 	if err == nil {
 		excludes, err = ignorefile.ReadAll(f)
 		if err != nil {
-			t.log.Warnf("Error reading .devpodignore file: %v", err)
+			t.log.Warnf("error reading %s file: error=%v", pkgconfig.IgnoreFileName, err)
 		}
 	}
 
@@ -392,9 +469,15 @@ func (t *tunnelServer) StreamWorkspace(message *tunnel.Empty, stream tunnel.Tunn
 	return buf.Flush()
 }
 
-func (t *tunnelServer) StreamMount(message *tunnel.StreamMountRequest, stream tunnel.Tunnel_StreamMountServer) error {
+func (t *tunnelServer) StreamMount(
+	message *tunnel.StreamMountRequest,
+	stream tunnel.Tunnel_StreamMountServer,
+) error {
 	if t.platformOptions != nil && t.platformOptions.Enabled && !t.allowPlatformOptions {
-		return fmt.Errorf("streaming mounts from local computer to platform workspace is not supported. Please specify a git repository to clone instead")
+		return fmt.Errorf(
+			"streaming mounts from local computer to platform workspace is not supported. " +
+				"Please specify a Git repository to clone instead",
+		)
 	}
 
 	var mount *config.Mount
@@ -411,11 +494,11 @@ func (t *tunnelServer) StreamMount(message *tunnel.StreamMountRequest, stream tu
 	// Get .devpodignore files to exclude
 	excludes := []string{}
 	if t.workspace != nil {
-		f, err := os.Open(filepath.Join(t.workspace.Source.LocalFolder, ".devpodignore"))
+		f, err := os.Open(filepath.Join(t.workspace.Source.LocalFolder, pkgconfig.IgnoreFileName))
 		if err == nil {
 			excludes, err = ignorefile.ReadAll(f)
 			if err != nil {
-				t.log.Warnf("Error reading .devpodignore file: %v", err)
+				t.log.Warnf("error reading %s file: error=%v", pkgconfig.IgnoreFileName, err)
 			}
 		}
 	}

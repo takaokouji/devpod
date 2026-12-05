@@ -5,21 +5,21 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/loft-sh/devpod/cmd/flags"
-	"github.com/loft-sh/devpod/cmd/pro/add"
-	"github.com/loft-sh/devpod/cmd/pro/daemon"
-	proflags "github.com/loft-sh/devpod/cmd/pro/flags"
-	"github.com/loft-sh/devpod/cmd/pro/provider"
-	"github.com/loft-sh/devpod/cmd/pro/reset"
-	"github.com/loft-sh/devpod/pkg/config"
-	providerpkg "github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/devpod/pkg/workspace"
-	"github.com/loft-sh/log"
 	"github.com/sirupsen/logrus"
+	"github.com/skevetter/devpod/cmd/flags"
+	"github.com/skevetter/devpod/cmd/pro/add"
+	"github.com/skevetter/devpod/cmd/pro/daemon"
+	proflags "github.com/skevetter/devpod/cmd/pro/flags"
+	"github.com/skevetter/devpod/cmd/pro/provider"
+	"github.com/skevetter/devpod/cmd/pro/reset"
+	"github.com/skevetter/devpod/pkg/config"
+	providerpkg "github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/devpod/pkg/workspace"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-// NewProCmd returns a new command
+// NewProCmd returns a new command.
 func NewProCmd(flags *flags.GlobalFlags, streamLogger *log.StreamLogger) *cobra.Command {
 	globalFlags := &proflags.GlobalFlags{GlobalFlags: flags}
 	proCmd := &cobra.Command{
@@ -37,7 +37,7 @@ func NewProCmd(flags *flags.GlobalFlags, streamLogger *log.StreamLogger) *cobra.
 				streamLogger.SetLevel(logrus.DebugLevel)
 			}
 
-			if os.Getenv("DEVPOD_DEBUG") == "true" {
+			if os.Getenv(config.EnvDebug) == config.BoolTrue {
 				log.Default.SetLevel(logrus.DebugLevel)
 			}
 			if flags.LogOutput == "json" {
@@ -75,7 +75,11 @@ func NewProCmd(flags *flags.GlobalFlags, streamLogger *log.StreamLogger) *cobra.
 	return proCmd
 }
 
-func findProProvider(ctx context.Context, context, provider, host string, log log.Logger) (*config.Config, *providerpkg.ProviderConfig, error) {
+func findProProvider(
+	ctx context.Context,
+	context, provider, host string,
+	log log.Logger,
+) (*config.Config, *providerpkg.ProviderConfig, error) {
 	devPodConfig, err := config.LoadConfig(context, provider)
 	if err != nil {
 		return nil, nil, err

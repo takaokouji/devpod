@@ -8,17 +8,17 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/loft-sh/devpod/pkg/compose"
-	"github.com/loft-sh/devpod/pkg/devcontainer/build"
-	"github.com/loft-sh/devpod/pkg/devcontainer/buildkit"
-	"github.com/loft-sh/devpod/pkg/devcontainer/config"
-	"github.com/loft-sh/devpod/pkg/devcontainer/feature"
-	"github.com/loft-sh/devpod/pkg/devcontainer/metadata"
-	"github.com/loft-sh/devpod/pkg/dockerfile"
-	"github.com/loft-sh/devpod/pkg/driver"
-	"github.com/loft-sh/devpod/pkg/image"
-	"github.com/loft-sh/devpod/pkg/provider"
-	"github.com/pkg/errors"
+	"github.com/skevetter/devpod/pkg/compose"
+	pkgconfig "github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/devcontainer/build"
+	"github.com/skevetter/devpod/pkg/devcontainer/buildkit"
+	"github.com/skevetter/devpod/pkg/devcontainer/config"
+	"github.com/skevetter/devpod/pkg/devcontainer/feature"
+	"github.com/skevetter/devpod/pkg/devcontainer/metadata"
+	"github.com/skevetter/devpod/pkg/dockerfile"
+	"github.com/skevetter/devpod/pkg/driver"
+	"github.com/skevetter/devpod/pkg/image"
+	"github.com/skevetter/devpod/pkg/provider"
 )
 
 func (r *runner) build(
@@ -27,13 +27,30 @@ func (r *runner) build(
 	substitutionContext *config.SubstitutionContext,
 	options provider.BuildOptions,
 ) (*config.BuildInfo, error) {
+	var buildInfo *config.BuildInfo
+	var err error
+
 	if isDockerFileConfig(parsedConfig.Config) {
-		return r.buildAndExtendImage(ctx, parsedConfig, substitutionContext, options)
+		buildInfo, err = r.buildAndExtendImage(ctx, parsedConfig, substitutionContext, options)
 	} else if isDockerComposeConfig(parsedConfig.Config) {
-		return r.buildDevImageCompose(ctx, parsedConfig, substitutionContext, options)
+		buildInfo, err = r.buildDevImageCompose(ctx, parsedConfig, substitutionContext, options)
+	} else {
+		buildInfo, err = r.extendImage(ctx, parsedConfig, substitutionContext, options)
 	}
 
-	return r.extendImage(ctx, parsedConfig, substitutionContext, options)
+	if err != nil {
+		return nil, err
+	}
+
+	// Add extra devcontainer config if provided
+	if extraConfig := options.ExtraDevContainerConfig; extraConfig != nil {
+		if buildInfo.ImageMetadata == nil {
+			buildInfo.ImageMetadata = &config.ImageMetadataConfig{}
+		}
+		config.AddConfigToImageMetadata(extraConfig, buildInfo.ImageMetadata)
+	}
+
+	return buildInfo, nil
 }
 
 func (r *runner) extendImage(
@@ -45,13 +62,20 @@ func (r *runner) extendImage(
 	imageBase := parsedConfig.Config.Image
 	imageBuildInfo, err := r.getImageBuildInfoFromImage(ctx, substitutionContext, imageBase)
 	if err != nil {
-		return nil, errors.Wrap(err, "get image build info")
+		return nil, fmt.Errorf("get image build info: %w", err)
 	}
 
 	// get extend image build info
-	extendedBuildInfo, err := feature.GetExtendedBuildInfo(substitutionContext, imageBuildInfo, imageBase, parsedConfig, r.Log, options.ForceBuild)
+	extendedBuildInfo, err := feature.GetExtendedBuildInfo(
+		substitutionContext,
+		imageBuildInfo,
+		imageBase,
+		parsedConfig,
+		r.Log,
+		options.ForceBuild,
+	)
 	if err != nil {
-		return nil, errors.Wrap(err, "get extended build info")
+		return nil, fmt.Errorf("get extended build info: %w", err)
 	}
 
 	// no need to build here
@@ -66,7 +90,16 @@ func (r *runner) extendImage(
 	}
 
 	// build the image
-	return r.buildImage(ctx, parsedConfig, substitutionContext, imageBuildInfo, extendedBuildInfo, "", "", options)
+	return r.buildImage(
+		ctx,
+		parsedConfig,
+		substitutionContext,
+		imageBuildInfo,
+		extendedBuildInfo,
+		"",
+		"",
+		options,
+	)
 }
 
 func (r *runner) buildAndExtendImage(
@@ -90,7 +123,10 @@ func (r *runner) buildAndExtendImage(
 	if parsedConfig.Config.GetTarget() != "" {
 		imageBase = parsedConfig.Config.GetTarget()
 	} else {
-		lastTargetName, modifiedDockerfileContents, err := dockerfile.EnsureDockerfileHasFinalStageName(string(dockerFileContent), config.DockerfileDefaultTarget)
+		lastTargetName, modifiedDockerfileContents, err := dockerfile.EnsureFinalStageName(
+			string(dockerFileContent),
+			config.DockerfileDefaultTarget,
+		)
 		if err != nil {
 			return nil, err
 		} else if modifiedDockerfileContents != "" {
@@ -101,38 +137,83 @@ func (r *runner) buildAndExtendImage(
 	}
 
 	// get image build info
-	imageBuildInfo, err := r.getImageBuildInfoFromDockerfile(substitutionContext, string(dockerFileContent), parsedConfig.Config.GetArgs(), parsedConfig.Config.GetTarget())
+	imageBuildInfo, err := r.getImageBuildInfoFromDockerfile(
+		substitutionContext,
+		string(dockerFileContent),
+		parsedConfig.Config.GetArgs(),
+		parsedConfig.Config.GetTarget(),
+	)
 	if err != nil {
-		return nil, errors.Wrap(err, "get image build info")
+		return nil, fmt.Errorf("get image build info: %w", err)
 	}
 
 	// get extend image build info
-	extendedBuildInfo, err := feature.GetExtendedBuildInfo(substitutionContext, imageBuildInfo, imageBase, parsedConfig, r.Log, options.ForceBuild)
+	extendedBuildInfo, err := feature.GetExtendedBuildInfo(
+		substitutionContext,
+		imageBuildInfo,
+		imageBase,
+		parsedConfig,
+		r.Log,
+		options.ForceBuild,
+	)
 	if err != nil {
-		return nil, errors.Wrap(err, "get extended build info")
+		return nil, fmt.Errorf("get extended build info: %w", err)
 	}
 
 	// build the image
-	return r.buildImage(ctx, parsedConfig, substitutionContext, imageBuildInfo, extendedBuildInfo, dockerFilePath, string(dockerFileContent), options)
+	return r.buildImage(
+		ctx,
+		parsedConfig,
+		substitutionContext,
+		imageBuildInfo,
+		extendedBuildInfo,
+		dockerFilePath,
+		string(dockerFileContent),
+		options,
+	)
 }
 
 func (r *runner) getDockerfilePath(parsedConfig *config.DevContainerConfig) (string, error) {
 	if parsedConfig.Origin == "" {
-		return "", fmt.Errorf("couldn't find path where config was loaded from")
+		return "", fmt.Errorf(
+			"config origin path is empty, cannot resolve dockerfile location without knowing " +
+				"where devcontainer config was loaded from",
+		)
 	}
 
-	configFileDir := filepath.Dir(parsedConfig.Origin)
+	dockerfilePathFromConfig := parsedConfig.GetDockerfile()
+	var dockerfilePath string
+	if filepath.IsAbs(dockerfilePathFromConfig) {
+		r.Log.Debugf(
+			"using absolute dockerfile path: dockerfilePath=%s, pathType=absolute",
+			dockerfilePathFromConfig,
+		)
+		dockerfilePath = dockerfilePathFromConfig
+	} else {
+		configFileDir := filepath.Dir(parsedConfig.Origin)
+		dockerfilePath = filepath.Join(configFileDir, dockerfilePathFromConfig)
+		r.Log.Debugf(
+			"using relative dockerfile path: dockerfilePath=%s, configDir=%s, pathType=relative",
+			dockerfilePathFromConfig,
+			configFileDir,
+		)
+	}
 
-	dockerfilePath := filepath.Join(configFileDir, parsedConfig.GetDockerfile())
+	r.Log.Debugf("resolved dockerfile path: finalPath=%s", dockerfilePath)
+
 	_, err := os.Stat(dockerfilePath)
 	if err != nil {
-		return "", fmt.Errorf("couldn't find Dockerfile at %s", dockerfilePath)
+		return "", fmt.Errorf("dockerfile not found at %s: %w", dockerfilePath, err)
 	}
 
 	return dockerfilePath, nil
 }
 
-func (r *runner) getImageBuildInfoFromImage(ctx context.Context, substitutionContext *config.SubstitutionContext, imageName string) (*config.ImageBuildInfo, error) {
+func (r *runner) getImageBuildInfoFromImage(
+	ctx context.Context,
+	substitutionContext *config.SubstitutionContext,
+	imageName string,
+) (*config.ImageBuildInfo, error) {
 	imageDetails, err := r.inspectImage(ctx, imageName)
 	if err != nil {
 		return nil, err
@@ -145,7 +226,7 @@ func (r *runner) getImageBuildInfoFromImage(ctx context.Context, substitutionCon
 
 	imageMetadata, err := metadata.GetImageMetadata(imageDetails, substitutionContext, r.Log)
 	if err != nil {
-		return nil, errors.Wrap(err, "get image metadata")
+		return nil, fmt.Errorf("get image metadata: %w", err)
 	}
 
 	return &config.ImageBuildInfo{
@@ -155,10 +236,15 @@ func (r *runner) getImageBuildInfoFromImage(ctx context.Context, substitutionCon
 	}, nil
 }
 
-func (r *runner) getImageBuildInfoFromDockerfile(substitutionContext *config.SubstitutionContext, dockerFileContent string, buildArgs map[string]string, target string) (*config.ImageBuildInfo, error) {
+func (r *runner) getImageBuildInfoFromDockerfile(
+	substitutionContext *config.SubstitutionContext,
+	dockerFileContent string,
+	buildArgs map[string]string,
+	target string,
+) (*config.ImageBuildInfo, error) {
 	parsedDockerfile, err := dockerfile.Parse(dockerFileContent)
 	if err != nil {
-		return nil, errors.Wrap(err, "parse dockerfile")
+		return nil, fmt.Errorf("parse dockerfile: %w", err)
 	}
 
 	// Check that the build target specified in the devcontainer.json exists in the Dockerfile
@@ -176,11 +262,15 @@ func (r *runner) getImageBuildInfoFromDockerfile(substitutionContext *config.Sub
 
 	imageDetails, err := r.inspectImage(context.TODO(), baseImage)
 	if err != nil {
-		return nil, errors.Wrapf(err, "inspect image %s", baseImage)
+		return nil, fmt.Errorf("inspect image %s: %w", baseImage, err)
 	}
 
 	// find user
-	user := parsedDockerfile.FindUserStatement(buildArgs, config.ListToObject(imageDetails.Config.Env), target)
+	user := parsedDockerfile.FindUserStatement(
+		buildArgs,
+		config.ListToObject(imageDetails.Config.Env),
+		target,
+	)
 	if user == "" {
 		user = imageDetails.Config.User
 	}
@@ -191,7 +281,7 @@ func (r *runner) getImageBuildInfoFromDockerfile(substitutionContext *config.Sub
 	// parse metadata from image details
 	imageMetadataConfig, err := metadata.GetImageMetadata(imageDetails, substitutionContext, r.Log)
 	if err != nil {
-		return nil, errors.Wrap(err, "get image metadata")
+		return nil, fmt.Errorf("get image metadata: %w", err)
 	}
 
 	return &config.ImageBuildInfo{
@@ -216,7 +306,16 @@ func (r *runner) buildImage(
 		return nil, err
 	}
 
-	prebuildHash, err := config.CalculatePrebuildHash(parsedConfig.Config, options.Platform, targetArch, config.GetContextPath(parsedConfig.Config), dockerfilePath, dockerfileContent, buildInfo, r.Log)
+	prebuildHash, err := config.CalculatePrebuildHash(config.PrebuildHashParams{
+		Config:            parsedConfig.Config,
+		Platform:          options.Platform,
+		Architecture:      targetArch,
+		ContextPath:       config.GetContextPath(parsedConfig.Config),
+		DockerfilePath:    dockerfilePath,
+		DockerfileContent: dockerfileContent,
+		BuildInfo:         buildInfo,
+		Log:               r.Log,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -227,9 +326,15 @@ func (r *runner) buildImage(
 		if options.Repository != "" {
 			options.PrebuildRepositories = append(options.PrebuildRepositories, options.Repository)
 		}
-		options.PrebuildRepositories = append(options.PrebuildRepositories, devPodCustomizations.PrebuildRepository...)
+		options.PrebuildRepositories = append(
+			options.PrebuildRepositories,
+			devPodCustomizations.PrebuildRepository...)
 
-		r.Log.Debugf("Try to find prebuild image %s in repositories %s", prebuildHash, strings.Join(options.PrebuildRepositories, ","))
+		r.Log.Debugf(
+			"Try to find prebuild image %s in repositories %s",
+			prebuildHash,
+			strings.Join(options.PrebuildRepositories, ","),
+		)
 		for _, prebuildRepo := range options.PrebuildRepositories {
 			prebuildImage := prebuildRepo + ":" + prebuildHash
 			img, err := image.GetImageForArch(ctx, prebuildImage, targetArch)
@@ -240,7 +345,7 @@ func (r *runner) buildImage(
 				// inspect image
 				imageDetails, err := r.inspectImage(ctx, prebuildImage)
 				if err != nil {
-					return nil, errors.Wrap(err, "get image details")
+					return nil, fmt.Errorf("get image details: %w", err)
 				}
 
 				return &config.BuildInfo{
@@ -258,9 +363,19 @@ func (r *runner) buildImage(
 	}
 
 	if options.CLIOptions.Platform.Enabled {
-		buildInfo, err := buildkit.BuildRemote(ctx, prebuildHash, parsedConfig, extendedBuildInfo, dockerfilePath, dockerfileContent, r.LocalWorkspaceFolder, options, targetArch, r.Log)
+		buildInfo, err := buildkit.BuildRemote(ctx, buildkit.BuildRemoteOptions{
+			PrebuildHash:         prebuildHash,
+			ParsedConfig:         parsedConfig,
+			ExtendedBuildInfo:    extendedBuildInfo,
+			DockerfilePath:       dockerfilePath,
+			DockerfileContent:    dockerfileContent,
+			LocalWorkspaceFolder: r.LocalWorkspaceFolder,
+			Options:              options,
+			TargetArch:           targetArch,
+			Log:                  r.Log,
+		})
 		if err != nil {
-			return nil, fmt.Errorf("(remote) %w", err)
+			return nil, fmt.Errorf("(remote): %w", err)
 		}
 
 		return buildInfo, nil
@@ -270,14 +385,32 @@ func (r *runner) buildImage(
 	// This should only be OSS kubernetes as of March 06, 2025.
 	dockerDriver, ok := r.Driver.(driver.DockerDriver)
 	if options.ForceDockerless || !ok {
-		if r.WorkspaceConfig.Agent.Dockerless.Disabled == "true" {
-			return nil, fmt.Errorf("cannot build devcontainer because driver is non-docker and dockerless fallback is disabled")
+		if r.WorkspaceConfig.Agent.Dockerless.Disabled == pkgconfig.BoolTrue {
+			return nil, fmt.Errorf(
+				"cannot build devcontainer because driver is non-docker and dockerless fallback is disabled",
+			)
 		}
 
-		return dockerlessFallback(r.LocalWorkspaceFolder, substitutionContext.ContainerWorkspaceFolder, parsedConfig, buildInfo, extendedBuildInfo, dockerfileContent, options)
+		return dockerlessFallback(
+			r.LocalWorkspaceFolder,
+			substitutionContext.ContainerWorkspaceFolder,
+			parsedConfig,
+			buildInfo,
+			extendedBuildInfo,
+			dockerfileContent,
+			options,
+		)
 	}
 
-	return dockerDriver.BuildDevContainer(ctx, prebuildHash, parsedConfig, extendedBuildInfo, dockerfilePath, dockerfileContent, r.LocalWorkspaceFolder, options)
+	return dockerDriver.BuildDevContainer(ctx, driver.BuildRequest{
+		PrebuildHash:         prebuildHash,
+		ParsedConfig:         parsedConfig,
+		ExtendedBuildInfo:    extendedBuildInfo,
+		DockerfilePath:       dockerfilePath,
+		DockerfileContent:    dockerfileContent,
+		LocalWorkspaceFolder: r.LocalWorkspaceFolder,
+		Options:              options,
+	})
 }
 
 func (r *runner) buildDevImageCompose(
@@ -288,17 +421,17 @@ func (r *runner) buildDevImageCompose(
 ) (*config.BuildInfo, error) {
 	composeHelper, err := r.composeHelper()
 	if err != nil {
-		return nil, errors.Wrap(err, "find docker compose")
+		return nil, fmt.Errorf("find docker compose: %w", err)
 	}
 
 	envFiles, err := r.getEnvFiles()
 	if err != nil {
-		return nil, errors.Wrap(err, "get env files")
+		return nil, fmt.Errorf("get env files: %w", err)
 	}
 
 	composeFiles, err := r.getDockerComposeFilePaths(parsedConfig, envFiles)
 	if err != nil {
-		return nil, errors.Wrap(err, "get docker compose file paths")
+		return nil, fmt.Errorf("get docker compose file paths: %w", err)
 	}
 
 	var composeGlobalArgs []string
@@ -313,7 +446,7 @@ func (r *runner) buildDevImageCompose(
 	r.Log.Debugf("Loading docker compose project %+v", composeFiles)
 	project, err := compose.LoadDockerComposeProject(ctx, composeFiles, envFiles)
 	if err != nil {
-		return nil, errors.Wrap(err, "load docker compose project")
+		return nil, fmt.Errorf("load docker compose project: %w", err)
 	}
 	project.Name = composeHelper.GetProjectName(r.ID)
 	r.Log.Debugf("Loaded project %s", project.Name)
@@ -321,30 +454,41 @@ func (r *runner) buildDevImageCompose(
 	service := parsedConfig.Config.Service
 	composeService, err := project.GetService(service)
 	if err != nil {
-		return nil, fmt.Errorf("service '%s' configured in devcontainer.json not found in Docker Compose configuration", service)
+		return nil, fmt.Errorf(
+			"service '%s' configured in devcontainer.json not found in Docker Compose configuration",
+			service,
+		)
 	}
 
 	originalImageName := composeService.Image
 	if originalImageName == "" {
 		originalImageName, err = composeHelper.GetDefaultImage(project.Name, service)
 		if err != nil {
-			return nil, errors.Wrap(err, "get default image")
+			return nil, fmt.Errorf("get default image: %w", err)
 		}
 	}
 
-	overrideBuildImageName, _, imageMetadata, _, err := r.buildAndExtendDockerCompose(ctx, parsedConfig, substitutionContext, project, composeHelper, &composeService, composeGlobalArgs)
+	extendResult, err := r.buildAndExtendDockerCompose(
+		ctx,
+		parsedConfig,
+		substitutionContext,
+		project,
+		composeHelper,
+		&composeService,
+		composeGlobalArgs,
+	)
 	if err != nil {
-		return nil, errors.Wrap(err, "build and extend docker-compose")
+		return nil, fmt.Errorf("build and extend docker-compose: %w", err)
 	}
 
-	currentImageName := overrideBuildImageName
+	currentImageName := extendResult.buildImageName
 	if currentImageName == "" {
 		currentImageName = originalImageName
 	}
 
 	imageDetails, err := r.inspectImage(ctx, currentImageName)
 	if err != nil {
-		return nil, errors.Wrap(err, "inspect image")
+		return nil, fmt.Errorf("inspect image: %w", err)
 	}
 
 	// have a fallback value for PrebuildHash
@@ -352,13 +496,13 @@ func (r *runner) buildDevImageCompose(
 	// let's use Images :tag then
 	imageTag, err := r.getImageTag(ctx, imageDetails.ID)
 	if err != nil {
-		return nil, errors.Wrap(err, "inspect image")
+		return nil, fmt.Errorf("inspect image: %w", err)
 	}
 
 	return &config.BuildInfo{
 		ImageDetails:  imageDetails,
-		ImageMetadata: imageMetadata,
-		ImageName:     overrideBuildImageName,
+		ImageMetadata: extendResult.imageMetadata,
+		ImageName:     extendResult.buildImageName,
 		PrebuildHash:  imageTag,
 		RegistryCache: options.RegistryCache,
 		Tags:          options.Tag,
@@ -376,7 +520,8 @@ func dockerlessFallback(
 ) (*config.BuildInfo, error) {
 	contextPath := config.GetContextPath(parsedConfig.Config)
 	devPodInternalFolder := filepath.Join(contextPath, config.DevPodContextFeatureFolder)
-	err := os.MkdirAll(devPodInternalFolder, 0755)
+	// #nosec G301 -- TODO Consider using a more secure permission setting and ownership if needed.
+	err := os.MkdirAll(devPodInternalFolder, 0o755)
 	if err != nil {
 		return nil, fmt.Errorf("create devpod folder: %w", err)
 	}
@@ -387,14 +532,19 @@ func dockerlessFallback(
 		return nil, fmt.Errorf("rewrite dockerfile: %w", err)
 	} else if devPodDockerfile == "" {
 		devPodDockerfile = filepath.Join(devPodInternalFolder, "Dockerfile-without-features")
-		err = os.WriteFile(devPodDockerfile, []byte(dockerfileContent), 0600)
+		err = os.WriteFile(devPodDockerfile, []byte(dockerfileContent), 0o600)
 		if err != nil {
 			return nil, fmt.Errorf("write devpod dockerfile: %w", err)
 		}
 	}
 
 	// get build args and target
-	containerContext, containerDockerfile := getContainerContextAndDockerfile(localWorkspaceFolder, containerWorkspaceFolder, contextPath, devPodDockerfile)
+	containerContext, containerDockerfile := getContainerContextAndDockerfile(
+		localWorkspaceFolder,
+		containerWorkspaceFolder,
+		contextPath,
+		devPodDockerfile,
+	)
 	buildArgs, target := build.GetBuildArgsAndTarget(parsedConfig, extendedBuildInfo)
 	return &config.BuildInfo{
 		ImageMetadata: extendedBuildInfo.MetadataConfig,
@@ -412,10 +562,18 @@ func dockerlessFallback(
 	}, nil
 }
 
-func getContainerContextAndDockerfile(localWorkspaceFolder, containerWorkspaceFolder, contextPath, devPodDockerfile string) (string, string) {
+func getContainerContextAndDockerfile(
+	localWorkspaceFolder, containerWorkspaceFolder, contextPath, devPodDockerfile string,
+) (string, string) {
 	prefixPath := path.Clean(filepath.ToSlash(localWorkspaceFolder))
-	containerContext := path.Join(containerWorkspaceFolder, strings.TrimPrefix(path.Clean(filepath.ToSlash(contextPath)), prefixPath))
-	containerDockerfile := path.Join(containerWorkspaceFolder, strings.TrimPrefix(path.Clean(filepath.ToSlash(devPodDockerfile)), prefixPath))
+	containerContext := path.Join(
+		containerWorkspaceFolder,
+		strings.TrimPrefix(path.Clean(filepath.ToSlash(contextPath)), prefixPath),
+	)
+	containerDockerfile := path.Join(
+		containerWorkspaceFolder,
+		strings.TrimPrefix(path.Clean(filepath.ToSlash(devPodDockerfile)), prefixPath),
+	)
 	return containerContext, containerDockerfile
 }
 

@@ -10,15 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/loft-sh/devpod/pkg/devcontainer/config"
-	"github.com/loft-sh/devpod/pkg/driver"
-	"github.com/loft-sh/devpod/pkg/driver/drivercreate"
-	"github.com/loft-sh/devpod/pkg/encoding"
-	"github.com/loft-sh/devpod/pkg/language"
-	provider2 "github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
+	"github.com/skevetter/devpod/pkg/devcontainer/config"
+	"github.com/skevetter/devpod/pkg/driver"
+	"github.com/skevetter/devpod/pkg/driver/drivercreate"
+	"github.com/skevetter/devpod/pkg/encoding"
+	"github.com/skevetter/devpod/pkg/language"
+	provider2 "github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/log"
 )
 
 type Runner interface {
@@ -89,8 +88,16 @@ type UpOptions struct {
 	RegistryCache string
 }
 
-func (r *runner) Up(ctx context.Context, options UpOptions, timeout time.Duration) (*config.Result, error) {
-	r.Log.Debugf("Up devcontainer for workspace '%s' with timeout %s", r.WorkspaceConfig.Workspace.ID, timeout)
+func (r *runner) Up(
+	ctx context.Context,
+	options UpOptions,
+	timeout time.Duration,
+) (*config.Result, error) {
+	r.Log.Debugf(
+		"Up devcontainer for workspace '%s' with timeout %s",
+		r.WorkspaceConfig.Workspace.ID,
+		timeout,
+	)
 
 	substitutedConfig, substitutionContext, err := r.getSubstitutedConfig(options.CLIOptions)
 	if err != nil {
@@ -99,8 +106,13 @@ func (r *runner) Up(ctx context.Context, options UpOptions, timeout time.Duratio
 	defer cleanupBuildInformation(substitutedConfig.Config)
 
 	// do not run initialize command in platform mode
-	if !options.CLIOptions.Platform.Enabled {
-		if err := runInitializeCommand(r.LocalWorkspaceFolder, substitutedConfig.Config, options.InitEnv, r.Log); err != nil {
+	if !options.Platform.Enabled {
+		if err := runInitializeCommand(
+			r.LocalWorkspaceFolder,
+			substitutedConfig.Config,
+			options.InitEnv,
+			r.Log,
+		); err != nil {
 			return nil, err
 		}
 	} else if len(substitutedConfig.Config.InitializeCommand) > 0 {
@@ -125,23 +137,41 @@ func (r *runner) Up(ctx context.Context, options UpOptions, timeout time.Duratio
 	}
 }
 
-func (r *runner) runDefaultContainer(ctx context.Context, options UpOptions, substitutedConfig *config.SubstitutedConfig, substitutionContext *config.SubstitutionContext, timeout time.Duration) (*config.Result, error) {
+func (r *runner) runDefaultContainer(
+	ctx context.Context,
+	options UpOptions,
+	substitutedConfig *config.SubstitutedConfig,
+	substitutionContext *config.SubstitutionContext,
+	timeout time.Duration,
+) (*config.Result, error) {
 	if options.FallbackImage != "" {
-		r.Log.Warn("dev container config is missing one of \"image\", \"dockerFile\" or \"dockerComposeFile\" properties, using fallback image " + options.FallbackImage)
+		r.Log.Warn(
+			"dev container config is missing one of \"image\", \"dockerFile\" or \"dockerComposeFile\" properties, " +
+				"using fallback image " + options.FallbackImage,
+		)
 
 		substitutedConfig.Config.ImageContainer = config.ImageContainer{
 			Image: options.FallbackImage,
 		}
 	} else {
-		r.Log.Warn("dev container config is missing one of \"image\", \"dockerFile\" or \"dockerComposeFile\" properties, defaulting to auto-detection")
+		r.Log.Warn(
+			"dev container config is missing one of \"image\", \"dockerFile\" or \"dockerComposeFile\" properties, " +
+				"defaulting to auto-detection",
+		)
 
 		lang, err := language.DetectLanguage(r.LocalWorkspaceFolder)
 		if err != nil {
-			return nil, fmt.Errorf("could not detect project language and dev container config is missing one of \"image\", \"dockerFile\" or \"dockerComposeFile\" properties")
+			return nil, fmt.Errorf(
+				"could not detect project language and dev container config is missing one of " +
+					"\"image\", \"dockerFile\" or \"dockerComposeFile\" properties",
+			)
 		}
 
 		if language.MapConfig[lang] == nil {
-			return nil, fmt.Errorf("could not detect project language and dev container config is missing one of \"image\", \"dockerFile\" or \"dockerComposeFile\" properties")
+			return nil, fmt.Errorf(
+				"could not detect project language and dev container config is missing one of " +
+					"\"image\", \"dockerFile\" or \"dockerComposeFile\" properties",
+			)
 		}
 		substitutedConfig.Config.ImageContainer = language.MapConfig[lang].ImageContainer
 	}
@@ -163,7 +193,7 @@ func (r *runner) Command(
 func (r *runner) Find(ctx context.Context) (*config.ContainerDetails, error) {
 	containerDetails, err := r.Driver.FindDevContainer(ctx, r.ID)
 	if err != nil {
-		return nil, errors.Wrap(err, "find dev container")
+		return nil, fmt.Errorf("find dev container: %w", err)
 	}
 
 	return containerDetails, nil
@@ -212,8 +242,8 @@ func runInitializeCommand(
 		log.Infof("Running initializeCommand from devcontainer.json: '%s'", strings.Join(args, " "))
 		writer := log.Writer(logrus.InfoLevel, false)
 		errwriter := log.Writer(logrus.ErrorLevel, false)
-		defer writer.Close()
-		defer errwriter.Close()
+		defer func() { _ = writer.Close() }()
+		defer func() { _ = errwriter.Close() }()
 
 		cmd := exec.Command(args[0], args[1:]...)
 		env := cmd.Environ()

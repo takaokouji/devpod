@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"os/user"
 
-	"github.com/loft-sh/devpod/cmd/flags"
-	"github.com/loft-sh/devpod/pkg/gitsshsigning"
-	"github.com/loft-sh/log"
+	"github.com/skevetter/devpod/cmd/flags"
+	"github.com/skevetter/devpod/pkg/gitsshsigning"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
@@ -26,9 +26,10 @@ type GitSSHSignatureHelperCmd struct {
 //
 //	git-ssh-signature-helper [signing-key-path]
 //
-// The signing key path is a required argument for this command. It should be what equal to what you would have set as user.signingkey git config.
+// The signing key path is a required argument for this command. It should be what equal to what you
+// would have set as user.signingkey git config.
 func NewGitSSHSignatureHelperCmd(flags *flags.GlobalFlags) *cobra.Command {
-	cmd := &GitSSHSignatureCmd{
+	cmd := &GitSSHSignatureHelperCmd{
 		GlobalFlags: flags,
 	}
 

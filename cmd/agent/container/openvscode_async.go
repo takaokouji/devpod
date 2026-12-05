@@ -3,22 +3,22 @@ package container
 import (
 	"encoding/json"
 
-	"github.com/loft-sh/devpod/cmd/flags"
-	"github.com/loft-sh/devpod/pkg/compress"
-	"github.com/loft-sh/devpod/pkg/devcontainer/config"
-	"github.com/loft-sh/devpod/pkg/ide/openvscode"
-	"github.com/loft-sh/log"
+	"github.com/skevetter/devpod/cmd/flags"
+	"github.com/skevetter/devpod/pkg/compress"
+	"github.com/skevetter/devpod/pkg/devcontainer/config"
+	"github.com/skevetter/devpod/pkg/ide/openvscode"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-// OpenVSCodeAsyncCmd holds the cmd flags
+// OpenVSCodeAsyncCmd holds the cmd flags.
 type OpenVSCodeAsyncCmd struct {
 	*flags.GlobalFlags
 
 	SetupInfo string
 }
 
-// NewOpenVSCodeAsyncCmd creates a new command
+// NewOpenVSCodeAsyncCmd creates a new command.
 func NewOpenVSCodeAsyncCmd() *cobra.Command {
 	cmd := &OpenVSCodeAsyncCmd{}
 	vsCodeAsyncCmd := &cobra.Command{
@@ -32,7 +32,7 @@ func NewOpenVSCodeAsyncCmd() *cobra.Command {
 	return vsCodeAsyncCmd
 }
 
-// Run runs the command logic
+// Run runs the command logic.
 func (cmd *OpenVSCodeAsyncCmd) Run(_ *cobra.Command, _ []string) error {
 	log.Default.Debugf("Start setting up container...")
 	decompressed, err := compress.Decompress(cmd.SetupInfo)
@@ -58,5 +58,6 @@ func (cmd *OpenVSCodeAsyncCmd) Run(_ *cobra.Command, _ []string) error {
 func setupOpenVSCodeExtensions(setupInfo *config.Result, log log.Logger) error {
 	vsCodeConfiguration := config.GetVSCodeConfiguration(setupInfo.MergedConfig)
 	user := config.GetRemoteUser(setupInfo)
-	return openvscode.NewOpenVSCodeServer(vsCodeConfiguration.Extensions, "", user, "", "", nil, log).InstallExtensions()
+	return openvscode.NewOpenVSCodeServer(vsCodeConfiguration.Extensions, "", user, "", "", nil, log).
+		InstallExtensions()
 }

@@ -7,17 +7,15 @@ import (
 	"net/url"
 	"os"
 
-	"github.com/loft-sh/devpod/cmd/pro/flags"
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/platform"
-	"github.com/loft-sh/devpod/pkg/platform/remotecommand"
-	"github.com/loft-sh/log"
+	"github.com/skevetter/devpod/cmd/pro/flags"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/platform"
+	"github.com/skevetter/devpod/pkg/platform/remotecommand"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-const AllWorkspaces = "all"
-
-// RebuildCmd holds the cmd flags
+// RebuildCmd holds the cmd flags.
 type RebuildCmd struct {
 	*flags.GlobalFlags
 	Log log.Logger
@@ -26,7 +24,7 @@ type RebuildCmd struct {
 	Host    string
 }
 
-// NewRebuildCmd creates a new command
+// NewRebuildCmd creates a new command.
 func NewRebuildCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 	cmd := &RebuildCmd{
 		GlobalFlags: globalFlags,
@@ -66,9 +64,13 @@ func (cmd *RebuildCmd) Run(ctx context.Context, args []string) error {
 		return fmt.Errorf("resolve host \"%s\": %w", cmd.Host, err)
 	}
 
-	workspace, err := platform.FindInstanceByName(ctx, baseClient, targetWorkspace, cmd.Project)
+	instanceOpts := platform.FindInstanceOptions{Name: targetWorkspace, ProjectName: cmd.Project}
+	workspace, err := platform.FindInstance(ctx, baseClient, instanceOpts)
 	if err != nil {
 		return err
+	}
+	if workspace == nil {
+		return fmt.Errorf("workspace %q not found in project %q", targetWorkspace, cmd.Project)
 	}
 
 	opts := struct {
@@ -84,7 +86,14 @@ func (cmd *RebuildCmd) Run(ctx context.Context, args []string) error {
 		return err
 	}
 
-	_, err = remotecommand.ExecuteConn(ctx, conn, os.Stdin, os.Stdout, os.Stderr, cmd.Log.ErrorStreamOnly())
+	_, err = remotecommand.ExecuteConn(
+		ctx,
+		conn,
+		os.Stdin,
+		os.Stdout,
+		os.Stderr,
+		cmd.Log.ErrorStreamOnly(),
+	)
 	if err != nil {
 		return fmt.Errorf("error executing: %w", err)
 	}

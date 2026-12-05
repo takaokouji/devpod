@@ -71,15 +71,22 @@ fn main() -> anyhow::Result<()> {
     // this case is handled by macos itself + tauri::RunEvent::Reopen
     #[cfg(not(target_os = "macos"))]
     {
-        app_builder = app_builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            let app_state = app.state::<AppState>();
+        // Single-instance plugin with deep-link feature: when a second instance is
+        // launched with a deep link URL, the plugin automatically forwards it to the
+        // deep-link plugin's on_open_url handler via handle_cli_arguments().
+        app_builder = app_builder.plugin(tauri_plugin_single_instance::init(
+            |app, _args, _cwd| {
+                let app_state = app.state::<AppState>();
 
-            tauri::async_runtime::block_on(async move {
-                if let Err(err) = app_state.ui_messages.send(UiMessage::ShowDashboard).await {
-                    error!("Failed to broadcast show dashboard message: {}", err);
-                };
-            });
-        }));
+                tauri::async_runtime::block_on(async move {
+                    if let Err(err) =
+                        app_state.ui_messages.send(UiMessage::ShowDashboard).await
+                    {
+                        error!("Failed to broadcast show dashboard message: {}", err);
+                    };
+                });
+            },
+        ));
     }
     app_builder = app_builder
         .manage(AppState {
@@ -97,10 +104,12 @@ fn main() -> anyhow::Result<()> {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             info!("Setup application");
@@ -116,7 +125,7 @@ fn main() -> anyhow::Result<()> {
 
             action_logs::setup(&app.handle())?;
 
-            let custom_protocol = CustomProtocol::init();
+            let custom_protocol = CustomProtocol::new();
             custom_protocol.setup(app.handle().clone());
 
             let app_handle = app.handle().clone();
@@ -149,11 +158,23 @@ fn main() -> anyhow::Result<()> {
             let app_handle = app.handle().clone();
             tauri::async_runtime::block_on(async move {
                 if let Ok(menu) = system_tray.init(&app_handle).await {
+                    let tray_temp_dir = app
+                        .path()
+                        .app_cache_dir()
+                        .unwrap_or_else(|err| {
+                            error!(
+                                "Failed to resolve app cache dir for tray temp path: {}. Falling back to system temp dir.",
+                                err
+                            );
+                            std::env::temp_dir().join("devpod")
+                        });
+
                     let _tray = TrayIconBuilder::with_id("main")
                         .icon(Image::from_bytes(SYSTEM_TRAY_ICON_BYTES).unwrap(),)
+                        .temp_dir_path(tray_temp_dir)
                         .icon_as_template(true)
                         .menu(&menu)
-                        .menu_on_left_click(true)
+                        .show_menu_on_left_click(true)
                         .on_menu_event(system_tray.get_menu_event_handler())
                         .on_tray_icon_event(system_tray.get_tray_icon_event_handler())
                         .build(app);
@@ -183,6 +204,7 @@ fn main() -> anyhow::Result<()> {
 
     app.run(move |app_handle, event| {
         let exit_requested_tx = tx.clone();
+        #[cfg(target_os = "macos")]
         let reopen_tx = tx.clone();
 
         #[cfg(target_os = "macos")]
@@ -221,18 +243,22 @@ fn main() -> anyhow::Result<()> {
                 // Otherwise, we stay alive in the system tray.
                 api.prevent_exit();
             }
+            #[cfg(target_os = "macos")]
             tauri::RunEvent::WindowEvent { event, label, .. } => {
                 if let tauri::WindowEvent::Destroyed = event {
                     providers::check_dangling_provider(app_handle);
-                    #[cfg(target_os = "macos")]
-                    {
-                        let window_helper = window::WindowHelper::new(app_handle.clone());
-                        let window_count = app_handle.webview_windows().len();
-                        info!("Window \"{}\" destroyed, {} remaining", label, window_count);
-                        if window_count == 0 {
-                            window_helper.set_dock_icon_visibility(false);
-                        }
+                    let window_helper = window::WindowHelper::new(app_handle.clone());
+                    let window_count = app_handle.webview_windows().len();
+                    info!("Window \"{}\" destroyed, {} remaining", label, window_count);
+                    if window_count == 0 {
+                        window_helper.set_dock_icon_visibility(false);
                     }
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            tauri::RunEvent::WindowEvent { event, .. } => {
+                if let tauri::WindowEvent::Destroyed = event {
+                    providers::check_dangling_provider(app_handle);
                 }
             }
             tauri::RunEvent::Exit => {

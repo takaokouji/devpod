@@ -1,0 +1,40 @@
+name: Devcontainer
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".devcontainer/**"
+      - ".github/workflows/devcontainer.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".devcontainer/**"
+      - ".github/workflows/devcontainer.yml"
+  workflow_dispatch:
+    inputs:
+      runCmd:
+        description: "Command to run inside the devcontainer"
+        required: false
+        default: test -x "$(command -v pre-commit)"
+
+permissions:
+  contents: read
+
+env:
+  DEFAULT_RUN_CMD: test -x "$(command -v pre-commit)"
+
+jobs:
+  build:
+    name: Build and Run Devcontainer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "latest"
+
+      - uses: devcontainers/ci@v0.3
+        with:
+          runCmd: ${{ inputs.runCmd || env.DEFAULT_RUN_CMD }}

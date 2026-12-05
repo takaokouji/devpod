@@ -13,52 +13,55 @@ import (
 	"strings"
 	"time"
 
-	"github.com/loft-sh/devpod/pkg/command"
-	"github.com/loft-sh/devpod/pkg/compress"
-	provider2 "github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/devpod/pkg/version"
-	"github.com/loft-sh/log"
-	perrors "github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
+	"github.com/skevetter/devpod/pkg/command"
+	"github.com/skevetter/devpod/pkg/compress"
+	"github.com/skevetter/devpod/pkg/config"
+	provider2 "github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/devpod/pkg/version"
+	"github.com/skevetter/log"
 )
 
 const DefaultInactivityTimeout = time.Minute * 20
 
-const ContainerDevPodHelperLocation = "/usr/local/bin/devpod"
+// ContainerDataDir is the base directory for DevPod data inside containers.
+const ContainerDataDir = "/var/" + config.BinaryName
 
-const RemoteDevPodHelperLocation = "/tmp/devpod"
+const ContainerDevPodHelperLocation = "/usr/local/bin/" + config.BinaryName
 
-const ContainerActivityFile = "/tmp/devpod.activity"
+const RemoteDevPodHelperLocation = "/tmp/" + config.BinaryName
 
-const defaultAgentDownloadURL = "https://github.com/loft-sh/devpod/releases/download/"
+const ContainerActivityFile = "/tmp/" + config.BinaryName + ".activity"
 
-const EnvDevPodAgentURL = "DEVPOD_AGENT_URL"
+var defaultAgentDownloadURL = config.GitHubReleasesURL + "/download/"
 
 const WorkspaceBusyFile = "workspace.lock"
 
 func DefaultAgentDownloadURL() string {
-	devPodAgentURL := os.Getenv(EnvDevPodAgentURL)
+	devPodAgentURL := os.Getenv(config.EnvAgentURL)
 	if devPodAgentURL != "" {
-		return strings.TrimSuffix(devPodAgentURL, "/") + "/"
+		return strings.TrimRight(devPodAgentURL, "/")
 	}
 
 	if version.GetVersion() == version.DevVersion {
-		return "https://github.com/loft-sh/devpod/releases/latest/download/"
+		return config.GitHubReleasesURL + "/latest/download"
 	}
 
 	return defaultAgentDownloadURL + version.GetVersion()
 }
 
-func DecodeContainerWorkspaceInfo(workspaceInfoRaw string) (*provider2.ContainerWorkspaceInfo, string, error) {
+func DecodeContainerWorkspaceInfo(
+	workspaceInfoRaw string,
+) (*provider2.ContainerWorkspaceInfo, string, error) {
 	decoded, err := compress.Decompress(workspaceInfoRaw)
 	if err != nil {
-		return nil, "", perrors.Wrap(err, "decode workspace info")
+		return nil, "", fmt.Errorf("decode workspace info: %w", err)
 	}
 
 	workspaceInfo := &provider2.ContainerWorkspaceInfo{}
 	err = json.Unmarshal([]byte(decoded), workspaceInfo)
 	if err != nil {
-		return nil, "", perrors.Wrap(err, "parse workspace info")
+		return nil, "", fmt.Errorf("parse workspace info: %w", err)
 	}
 
 	return workspaceInfo, decoded, nil
@@ -67,19 +70,21 @@ func DecodeContainerWorkspaceInfo(workspaceInfoRaw string) (*provider2.Container
 func DecodeWorkspaceInfo(workspaceInfoRaw string) (*provider2.AgentWorkspaceInfo, string, error) {
 	decoded, err := compress.Decompress(workspaceInfoRaw)
 	if err != nil {
-		return nil, "", perrors.Wrap(err, "decode workspace info")
+		return nil, "", fmt.Errorf("decode workspace info: %w", err)
 	}
 
 	workspaceInfo := &provider2.AgentWorkspaceInfo{}
 	err = json.Unmarshal([]byte(decoded), workspaceInfo)
 	if err != nil {
-		return nil, "", perrors.Wrap(err, "parse workspace info")
+		return nil, "", fmt.Errorf("parse workspace info: %w", err)
 	}
 
 	return workspaceInfo, decoded, nil
 }
 
-func readAgentWorkspaceInfo(agentFolder, context, id string) (*provider2.AgentWorkspaceInfo, error) {
+func readAgentWorkspaceInfo(
+	agentFolder, context, id string,
+) (*provider2.AgentWorkspaceInfo, error) {
 	// get workspace folder
 	workspaceDir, err := GetAgentWorkspaceDir(agentFolder, context, id)
 	if err != nil {
@@ -101,41 +106,95 @@ func ParseAgentWorkspaceInfo(workspaceConfigFile string) (*provider2.AgentWorksp
 	workspaceInfo := &provider2.AgentWorkspaceInfo{}
 	err = json.Unmarshal(out, workspaceInfo)
 	if err != nil {
-		return nil, perrors.Wrap(err, "parse workspace info")
+		return nil, fmt.Errorf("parse workspace info: %w", err)
 	}
 
 	workspaceInfo.Origin = filepath.Dir(workspaceConfigFile)
 	return workspaceInfo, nil
 }
 
-func ReadAgentWorkspaceInfo(agentFolder, context, id string, log log.Logger) (bool, *provider2.AgentWorkspaceInfo, error) {
+func ReadAgentWorkspaceInfo(
+	agentFolder, context, id string,
+	log log.Logger,
+) (bool, *provider2.AgentWorkspaceInfo, error) {
+	log.Debugf(
+		"starting to read agent workspace info: agentFolder=%s, context=%s, workspaceId=%s",
+		agentFolder,
+		context,
+		id,
+	)
+
 	workspaceInfo, err := readAgentWorkspaceInfo(agentFolder, context, id)
-	if err != nil && !(errors.Is(err, ErrFindAgentHomeFolder) || errors.Is(err, os.ErrPermission)) {
+	if err != nil && !errors.Is(err, ErrFindAgentHomeFolder) && !errors.Is(err, os.ErrPermission) {
+		log.Errorf(
+			"failed to read agent workspace info: error=%v, agentFolder=%s, context=%s, workspaceId=%s",
+			err,
+			agentFolder,
+			context,
+			id,
+		)
 		return false, nil, err
 	}
 
+	if errors.Is(err, ErrFindAgentHomeFolder) {
+		log.Debugf(
+			"agent home folder not found: agentFolder=%s, context=%s, workspaceId=%s",
+			agentFolder,
+			context,
+			id,
+		)
+	}
+
+	if errors.Is(err, os.ErrPermission) {
+		log.Debugf(
+			"permission denied reading workspace info: agentFolder=%s, context=%s, workspaceId=%s",
+			agentFolder,
+			context,
+			id,
+		)
+	}
+
 	// check if we need to become root
+	log.Debug("checking if root privileges are required")
 	shouldExit, err := rerunAsRoot(workspaceInfo, log)
 	if err != nil {
-		return false, nil, perrors.Wrap(err, "rerun as root")
+		log.Errorf("failed to rerun as root: error=%v", err)
+		return false, nil, fmt.Errorf("rerun as root: %w", err)
 	} else if shouldExit {
+		log.Debug("rerunning as root, exiting current process")
 		return true, nil, nil
 	} else if workspaceInfo == nil {
+		log.Debug("no workspace info available and not rerunning as root")
 		return false, nil, ErrFindAgentHomeFolder
 	}
 
+	log.Debugf(
+		"read agent workspace info: workspaceId=%s, driver=%s",
+		workspaceInfo.Workspace.ID,
+		workspaceInfo.Agent.Driver,
+	)
 	return false, workspaceInfo, nil
 }
 
-func WorkspaceInfo(workspaceInfoEncoded string, log log.Logger) (bool, *provider2.AgentWorkspaceInfo, error) {
+func WorkspaceInfo(
+	workspaceInfoEncoded string,
+	log log.Logger,
+) (bool, *provider2.AgentWorkspaceInfo, error) {
 	return decodeWorkspaceInfoAndWrite(workspaceInfoEncoded, false, nil, log)
 }
 
-func WriteWorkspaceInfo(workspaceInfoEncoded string, log log.Logger) (bool, *provider2.AgentWorkspaceInfo, error) {
+func WriteWorkspaceInfo(
+	workspaceInfoEncoded string,
+	log log.Logger,
+) (bool, *provider2.AgentWorkspaceInfo, error) {
 	return WriteWorkspaceInfoAndDeleteOld(workspaceInfoEncoded, nil, log)
 }
 
-func WriteWorkspaceInfoAndDeleteOld(workspaceInfoEncoded string, deleteWorkspace func(workspaceInfo *provider2.AgentWorkspaceInfo, log log.Logger) error, log log.Logger) (bool, *provider2.AgentWorkspaceInfo, error) {
+func WriteWorkspaceInfoAndDeleteOld(
+	workspaceInfoEncoded string,
+	deleteWorkspace func(workspaceInfo *provider2.AgentWorkspaceInfo, log log.Logger) error,
+	log log.Logger,
+) (bool, *provider2.AgentWorkspaceInfo, error) {
 	return decodeWorkspaceInfoAndWrite(workspaceInfoEncoded, true, deleteWorkspace, log)
 }
 
@@ -145,41 +204,104 @@ func decodeWorkspaceInfoAndWrite(
 	deleteWorkspace func(workspaceInfo *provider2.AgentWorkspaceInfo, log log.Logger) error,
 	log log.Logger,
 ) (bool, *provider2.AgentWorkspaceInfo, error) {
+	log.Debugf(
+		"starting to decode and write workspace info: workspaceEncodedLength=%v, writeInfo=%v",
+		len(workspaceInfoEncoded),
+		writeInfo,
+	)
+
 	workspaceInfo, _, err := DecodeWorkspaceInfo(workspaceInfoEncoded)
 	if err != nil {
+		log.Errorf(
+			"failed to decode workspace info: error=%v, workspaceEncodedLength=%v",
+			err,
+			len(workspaceInfoEncoded),
+		)
 		return false, nil, err
 	}
 
+	log.Debugf(
+		"decoded workspace info: workspaceId=%s, context=%s, driver=%s",
+		workspaceInfo.Workspace.ID,
+		workspaceInfo.Workspace.Context,
+		workspaceInfo.Agent.Driver,
+	)
+
 	// check if we need to become root
+	log.Debug("checking if root privileges are required")
 	shouldExit, err := rerunAsRoot(workspaceInfo, log)
 	if err != nil {
+		log.Errorf("failed to rerun as root: error=%v", err)
 		return false, nil, fmt.Errorf("rerun as root: %w", err)
 	} else if shouldExit {
+		log.Debug("rerunning as root, exiting current process")
 		return true, nil, nil
 	}
 
 	// write to workspace folder
-	workspaceDir, err := CreateAgentWorkspaceDir(workspaceInfo.Agent.DataPath, workspaceInfo.Workspace.Context, workspaceInfo.Workspace.ID)
+	log.Debugf(
+		"creating agent workspace directory: dataPath=%s, context=%s, workspaceId=%s",
+		workspaceInfo.Agent.DataPath,
+		workspaceInfo.Workspace.Context,
+		workspaceInfo.Workspace.ID,
+	)
+	workspaceDir, err := CreateAgentWorkspaceDir(
+		workspaceInfo.Agent.DataPath,
+		workspaceInfo.Workspace.Context,
+		workspaceInfo.Workspace.ID,
+	)
 	if err != nil {
+		log.Errorf(
+			"failed to create agent workspace directory: error=%v, dataPath=%s, context=%s, workspaceId=%s",
+			err,
+			workspaceInfo.Agent.DataPath,
+			workspaceInfo.Workspace.Context,
+			workspaceInfo.Workspace.ID,
+		)
 		return false, nil, err
 	}
-	log.Debugf("Use %s as workspace dir", workspaceDir)
+
+	log.Debugf("using workspace dir: workspaceDir=%s", workspaceDir)
 
 	// check if workspace config already exists
 	workspaceConfig := filepath.Join(workspaceDir, provider2.WorkspaceConfigFile)
 	if deleteWorkspace != nil {
+		log.Debugf("checking for existing workspace config: configFile=%s", workspaceConfig)
+
 		oldWorkspaceInfo, _ := ParseAgentWorkspaceInfo(workspaceConfig)
-		if oldWorkspaceInfo != nil && oldWorkspaceInfo.Workspace.UID != workspaceInfo.Workspace.UID {
+		if oldWorkspaceInfo != nil &&
+			oldWorkspaceInfo.Workspace.UID != workspaceInfo.Workspace.UID {
 			// delete the old workspace
-			log.Infof("Delete old workspace '%s'", oldWorkspaceInfo.Workspace.ID)
+			log.Infof(
+				"delete old workspace: workspaceId=%s, oldUid=%s, newUid=%s",
+				oldWorkspaceInfo.Workspace.ID,
+				oldWorkspaceInfo.Workspace.UID,
+				workspaceInfo.Workspace.UID,
+			)
+
 			err = deleteWorkspace(oldWorkspaceInfo, log)
 			if err != nil {
-				return false, nil, perrors.Wrap(err, "delete old workspace")
+				log.Errorf(
+					"failed to delete old workspace: error=%v, workspaceId=%s",
+					err,
+					oldWorkspaceInfo.Workspace.ID,
+				)
+				return false, nil, fmt.Errorf("delete old workspace: %w", err)
 			}
 
 			// recreate workspace folder again
-			workspaceDir, err = CreateAgentWorkspaceDir(workspaceInfo.Agent.DataPath, workspaceInfo.Workspace.Context, workspaceInfo.Workspace.ID)
+			log.Debug("recreating workspace directory after deletion")
+			workspaceDir, err = CreateAgentWorkspaceDir(
+				workspaceInfo.Agent.DataPath,
+				workspaceInfo.Workspace.Context,
+				workspaceInfo.Workspace.ID,
+			)
 			if err != nil {
+				log.Errorf(
+					"failed to recreate workspace directory: error=%v, dataPath=%s",
+					err,
+					workspaceInfo.Agent.DataPath,
+				)
 				return false, nil, err
 			}
 		}
@@ -189,28 +311,66 @@ func decodeWorkspaceInfoAndWrite(
 	//
 	// We don't want to initialize the content folder with the value of the local workspace folder
 	// if we're running in proxy mode.
-	// We only have write access to /var/lib/loft/* by default causing nearly all local folders to run into permissions issues
-	if workspaceInfo.Workspace.Source.LocalFolder != "" && !workspaceInfo.CLIOptions.Platform.Enabled {
+	// We only have write access to /var/lib/loft/* by default causing nearly all local folders
+	// to run into permissions issues
+	if workspaceInfo.Workspace.Source.LocalFolder != "" &&
+		!workspaceInfo.CLIOptions.Platform.Enabled {
+		log.Debugf(
+			"checking local folder workspace source: localFolder=%s, workspaceOrigin=%s",
+			workspaceInfo.Workspace.Source.LocalFolder,
+			workspaceInfo.WorkspaceOrigin,
+		)
+
 		_, err = os.Stat(workspaceInfo.WorkspaceOrigin)
 		if err == nil {
 			workspaceInfo.ContentFolder = workspaceInfo.Workspace.Source.LocalFolder
+			log.Debugf(
+				"set content folder to local folder: contentFolder=%s",
+				workspaceInfo.ContentFolder,
+			)
+		} else {
+			log.Debugf(
+				"workspace origin not accessible: error=%v, workspaceOrigin=%s",
+				err,
+				workspaceInfo.WorkspaceOrigin,
+			)
 		}
 	}
 
 	// set content folder
 	if workspaceInfo.ContentFolder == "" {
 		workspaceInfo.ContentFolder = GetAgentWorkspaceContentDir(workspaceDir)
+		log.Debugf(
+			"set content folder to default location: contentFolder=%s",
+			workspaceInfo.ContentFolder,
+		)
 	}
 
 	// write workspace info
 	if writeInfo {
+		log.Debugf("writing workspace info to file: configFile=%s", workspaceConfig)
+
 		err = writeWorkspaceInfo(workspaceConfig, workspaceInfo)
 		if err != nil {
+			log.Errorf(
+				"failed to write workspace info: error=%v, configFile=%s",
+				err,
+				workspaceConfig,
+			)
 			return false, nil, err
 		}
+
+		log.Debugf("wrote workspace info: configFile=%s", workspaceConfig)
 	}
 
 	workspaceInfo.Origin = workspaceDir
+	log.Debugf(
+		"processed workspace info: workspaceId=%s, origin=%s, contentFolder=%s",
+		workspaceInfo.Workspace.ID,
+		workspaceInfo.Origin,
+		workspaceInfo.ContentFolder,
+	)
+
 	return false, workspaceInfo, nil
 }
 
@@ -221,7 +381,7 @@ func CreateWorkspaceBusyFile(folder string) {
 		return
 	}
 
-	_ = os.WriteFile(filePath, nil, 0600)
+	_ = os.WriteFile(filePath, nil, 0o600)
 }
 
 func HasWorkspaceBusyFile(folder string) bool {
@@ -248,7 +408,7 @@ func writeWorkspaceInfo(file string, workspaceInfo *provider2.AgentWorkspaceInfo
 	}
 
 	// write workspace config
-	err = os.WriteFile(file, encoded, 0600)
+	err = os.WriteFile(file, encoded, 0o600)
 	if err != nil {
 		return fmt.Errorf("write workspace config file: %w", err)
 	}
@@ -258,30 +418,32 @@ func writeWorkspaceInfo(file string, workspaceInfo *provider2.AgentWorkspaceInfo
 
 func rerunAsRoot(workspaceInfo *provider2.AgentWorkspaceInfo, log log.Logger) (bool, error) {
 	// check if root is required
-	if runtime.GOOS != "linux" || os.Getuid() == 0 || (workspaceInfo != nil && workspaceInfo.Agent.Local == "true") {
+	if runtime.GOOS != "linux" || os.Getuid() == 0 ||
+		(workspaceInfo != nil && workspaceInfo.Agent.Local == config.BoolTrue) {
 		return false, nil
 	}
 
 	// check if we can reach docker with no problems
 	dockerRootRequired := false
-	if workspaceInfo != nil && (workspaceInfo.Agent.Driver == "" || workspaceInfo.Agent.Driver == provider2.DockerDriver) {
+	if workspaceInfo != nil &&
+		(workspaceInfo.Agent.Driver == "" || workspaceInfo.Agent.Driver == provider2.DockerDriver) {
 		var err error
-		dockerRootRequired, err = dockerReachable(workspaceInfo.Agent.Docker.Path, workspaceInfo.Agent.Docker.Env)
+		dockerRootRequired, err = dockerReachable(
+			workspaceInfo.Agent.Docker.Path,
+			workspaceInfo.Agent.Docker.Env,
+		)
 		if err != nil {
-			log.Debugf("Error trying to reach docker daemon: %v", err)
+			log.Debugf("error trying to reach docker daemon: error=%v", err)
 			dockerRootRequired = true
 		}
 	}
 
 	// check if daemon needs to be installed
-	agentRootRequired := false
-	if workspaceInfo == nil || len(workspaceInfo.Agent.Exec.Shutdown) > 0 {
-		agentRootRequired = true
-	}
+	agentRootRequired := workspaceInfo == nil || len(workspaceInfo.Agent.Exec.Shutdown) > 0
 
 	// check if root required
 	if !dockerRootRequired && !agentRootRequired {
-		log.Debugf("No root required, because neither docker nor agent daemon needs to be installed")
+		log.Debug("no root required, because neither docker nor agent daemon needs to be installed")
 		return false, nil
 	}
 
@@ -294,7 +456,7 @@ func rerunAsRoot(workspaceInfo *provider2.AgentWorkspaceInfo, log log.Logger) (b
 	// call ourself
 	args := []string{"--preserve-env", binary}
 	args = append(args, os.Args[1:]...)
-	log.Debugf("Rerun as root: %s", strings.Join(args, " "))
+	log.Debugf("re-run as root: command=%s", strings.Join(args, " "))
 	cmd := exec.Command("sudo", args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
@@ -307,7 +469,10 @@ func rerunAsRoot(workspaceInfo *provider2.AgentWorkspaceInfo, log log.Logger) (b
 	return true, nil
 }
 
-type Exec func(ctx context.Context, user string, command string, stdin io.Reader, stdout io.Writer, stderr io.Writer) error
+type Exec func(
+	ctx context.Context, user string, command string,
+	stdin io.Reader, stdout io.Writer, stderr io.Writer,
+) error
 
 func Tunnel(
 	ctx context.Context,
@@ -319,10 +484,18 @@ func Tunnel(
 	log log.Logger,
 	timeout time.Duration,
 ) error {
-	// inject agent
-	err := InjectAgent(ctx, func(ctx context.Context, command string, stdin io.Reader, stdout io.Writer, stderr io.Writer) error {
-		return exec(ctx, "root", command, stdin, stdout, stderr)
-	}, false, ContainerDevPodHelperLocation, DefaultAgentDownloadURL(), false, log, timeout)
+	err := InjectAgent(&InjectOptions{
+		Ctx: ctx,
+		Exec: func(ctx context.Context, command string, stdin io.Reader, stdout io.Writer, stderr io.Writer) error {
+			return exec(ctx, "root", command, stdin, stdout, stderr)
+		},
+		IsLocal:                     false,
+		RemoteAgentPath:             ContainerDevPodHelperLocation,
+		DownloadURL:                 DefaultAgentDownloadURL(),
+		PreferDownloadFromRemoteUrl: Bool(false),
+		Log:                         log,
+		Timeout:                     timeout,
+	})
 	if err != nil {
 		return err
 	}
@@ -377,7 +550,7 @@ func dockerReachable(dockerOverride string, envs map[string]string) (bool, error
 			}
 		}
 
-		return false, perrors.Wrapf(err, "%s ps", docker)
+		return false, fmt.Errorf("%s ps: %w", docker, err)
 	}
 
 	return false, nil

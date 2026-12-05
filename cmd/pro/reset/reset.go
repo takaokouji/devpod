@@ -1,11 +1,11 @@
 package reset
 
 import (
-	"github.com/loft-sh/devpod/cmd/pro/flags"
+	"github.com/skevetter/devpod/cmd/pro/flags"
 	"github.com/spf13/cobra"
 )
 
-// NewResetCmd creates a new cobra command
+// NewResetCmd creates a new cobra command.
 func NewResetCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "reset",

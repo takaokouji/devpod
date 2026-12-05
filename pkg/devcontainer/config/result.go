@@ -1,6 +1,13 @@
 package config
 
-const UserLabel = "devpod.user"
+import (
+	"maps"
+	"slices"
+
+	pkgconfig "github.com/skevetter/devpod/pkg/config"
+)
+
+const UserLabel = pkgconfig.BinaryName + ".user"
 
 type Result struct {
 	DevContainerConfigWithPath *DevContainerConfigWithPath `json:"DevContainerConfigWithPath"`
@@ -29,26 +36,45 @@ func GetMounts(result *Result) []*Mount {
 	return mounts
 }
 
+// GetRemoteUser determines the remote user using DevContainer specification priority order:
+// 1. remoteUser from configuration
+// 2. devpod.user label from container
+// 3. User field from Docker inspect
+// 4. containerUser from configuration
+//
+// Per DevContainer specification (https://containers.dev/implementors/json_reference/):
+// "remoteUser: Overrides the user that devcontainer.json supporting services tools / runs as in the container...
+// Defaults to the user the container as a whole is running as (often root).".
 func GetRemoteUser(result *Result) string {
-	user := "root"
-	if result != nil {
-		if result.MergedConfig != nil && result.MergedConfig.RemoteUser != "" {
-			user = result.MergedConfig.RemoteUser
-		} else if result.ContainerDetails != nil && result.ContainerDetails.Config.Labels != nil && result.ContainerDetails.Config.Labels[UserLabel] != "" {
-			user = result.ContainerDetails.Config.Labels[UserLabel]
+	if result == nil {
+		return "root"
+	}
+
+	if result.MergedConfig != nil && result.MergedConfig.RemoteUser != "" {
+		return result.MergedConfig.RemoteUser
+	}
+
+	if result.ContainerDetails != nil && result.ContainerDetails.Config.Labels != nil {
+		if userLabel := result.ContainerDetails.Config.Labels[UserLabel]; userLabel != "" {
+			return userLabel
 		}
 	}
 
-	return user
+	if result.MergedConfig != nil && result.MergedConfig.ContainerUser != "" {
+		return result.MergedConfig.ContainerUser
+	}
+
+	return "root"
 }
 
 func GetDevPodCustomizations(parsedConfig *DevContainerConfig) *DevPodCustomizations {
-	if parsedConfig.Customizations == nil || parsedConfig.Customizations["devpod"] == nil {
+	if parsedConfig.Customizations == nil ||
+		parsedConfig.Customizations[pkgconfig.BinaryName] == nil {
 		return &DevPodCustomizations{}
 	}
 
 	devPod := &DevPodCustomizations{}
-	err := Convert(parsedConfig.Customizations["devpod"], devPod)
+	err := Convert(parsedConfig.Customizations[pkgconfig.BinaryName], devPod)
 	if err != nil {
 		return &DevPodCustomizations{}
 	}
@@ -62,7 +88,7 @@ func GetVSCodeConfiguration(mergedConfig *MergedDevContainerConfig) *VSCodeCusto
 	}
 
 	retVSCodeCustomizations := &VSCodeCustomizations{
-		Settings:   map[string]interface{}{},
+		Settings:   map[string]any{},
 		Extensions: nil,
 	}
 	for _, customization := range mergedConfig.Customizations["vscode"] {
@@ -77,22 +103,48 @@ func GetVSCodeConfiguration(mergedConfig *MergedDevContainerConfig) *VSCodeCusto
 				continue
 			}
 
-			retVSCodeCustomizations.Extensions = append(retVSCodeCustomizations.Extensions, extension)
+			retVSCodeCustomizations.Extensions = append(
+				retVSCodeCustomizations.Extensions,
+				extension,
+			)
 		}
 
-		for k, v := range vsCode.Settings {
-			retVSCodeCustomizations.Settings[k] = v
-		}
+		maps.Copy(retVSCodeCustomizations.Settings, vsCode.Settings)
 	}
 
 	return retVSCodeCustomizations
 }
 
-func contains(stack []string, k string) bool {
-	for _, s := range stack {
-		if s == k {
-			return true
+func GetJetBrainsConfiguration(mergedConfig *MergedDevContainerConfig) *JetBrainsCustomizations {
+	if mergedConfig.Customizations == nil || mergedConfig.Customizations["jetbrains"] == nil {
+		return &JetBrainsCustomizations{}
+	}
+
+	retJetBrainsCustomizations := &JetBrainsCustomizations{
+		Plugins: nil,
+	}
+	for _, customization := range mergedConfig.Customizations["jetbrains"] {
+		jetBrains := &JetBrainsCustomizations{}
+		err := Convert(customization, jetBrains)
+		if err != nil {
+			continue
+		}
+
+		// We ignore "backend" because IDE choice is made locally.
+		// We ignore "settings" because there is no way to apply them (at least not via `remote-dev-server.sh`).
+
+		for _, plugin := range jetBrains.Plugins {
+			if contains(retJetBrainsCustomizations.Plugins, plugin) {
+				continue
+			}
+
+			retJetBrainsCustomizations.Plugins = append(retJetBrainsCustomizations.Plugins, plugin)
 		}
 	}
-	return false
+
+	return retJetBrainsCustomizations
+}
+
+func contains(stack []string, k string) bool {
+	return slices.Contains(stack, k)
 }

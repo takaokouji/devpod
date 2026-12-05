@@ -8,16 +8,22 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/loft-sh/devpod/pkg/devcontainer/build"
-	"github.com/loft-sh/devpod/pkg/docker"
-	"github.com/loft-sh/log"
 	buildkit "github.com/moby/buildkit/client"
 	"github.com/moby/buildkit/session"
 	"github.com/moby/buildkit/session/auth/authprovider"
-	"github.com/pkg/errors"
+	"github.com/skevetter/devpod/pkg/devcontainer/build"
+	"github.com/skevetter/devpod/pkg/docker"
+	"github.com/skevetter/log"
 )
 
-func Build(ctx context.Context, client *buildkit.Client, writer io.Writer, platform string, options *build.BuildOptions, log log.Logger) error {
+func Build(
+	ctx context.Context,
+	client *buildkit.Client,
+	writer io.Writer,
+	platform string,
+	options *build.BuildOptions,
+	log log.Logger,
+) error {
 	dockerConfig, err := docker.LoadDockerConfig()
 	if err != nil {
 		return err
@@ -35,7 +41,14 @@ func Build(ctx context.Context, client *buildkit.Client, writer io.Writer, platf
 
 	// is context stream?
 	attachable := []session.Attachable{}
-	attachable = append(attachable, authprovider.NewDockerAuthProvider(authprovider.DockerAuthProviderConfig{ConfigFile: dockerConfig}))
+	attachable = append(
+		attachable,
+		authprovider.NewDockerAuthProvider(
+			authprovider.DockerAuthProviderConfig{
+				AuthConfigProvider: authprovider.LoadAuthConfig(dockerConfig),
+			},
+		),
+	)
 
 	// create solve options
 	solveOptions := buildkit.SolveOpt{
@@ -68,7 +81,7 @@ func Build(ctx context.Context, client *buildkit.Client, writer io.Writer, platf
 	for k, v := range options.Contexts {
 		st, err := os.Stat(v)
 		if err != nil {
-			return errors.Wrapf(err, "failed to get build context %v", k)
+			return fmt.Errorf("failed to get build context %v: %w", k, err)
 		}
 		if !st.IsDir() {
 			return fmt.Errorf("build context '%s' is not a directory", v)

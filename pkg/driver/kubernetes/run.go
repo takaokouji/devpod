@@ -4,30 +4,33 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strconv"
 	"strings"
 
-	"github.com/loft-sh/devpod/pkg/devcontainer/config"
-	"github.com/loft-sh/devpod/pkg/driver"
-	provider2 "github.com/loft-sh/devpod/pkg/provider"
-	"github.com/pkg/errors"
+	pkgconfig "github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/devcontainer/config"
+	"github.com/skevetter/devpod/pkg/driver"
+	provider2 "github.com/skevetter/devpod/pkg/provider"
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 )
 
-const DevContainerName = "devpod"
-const InitContainerName = "devpod-init"
+const (
+	DevContainerName  = pkgconfig.BinaryName
+	InitContainerName = pkgconfig.BinaryName + "-init"
+)
 
 const (
-	DevPodCreatedLabel      = "devpod.sh/created"
-	DevPodWorkspaceLabel    = "devpod.sh/workspace"
-	DevPodWorkspaceUIDLabel = "devpod.sh/workspace-uid"
+	DevPodCreatedLabel      = pkgconfig.BinaryName + ".sh/created"
+	DevPodWorkspaceLabel    = pkgconfig.BinaryName + ".sh/workspace"
+	DevPodWorkspaceUIDLabel = pkgconfig.BinaryName + ".sh/workspace-uid"
 
-	DevPodInfoAnnotation                   = "devpod.sh/info"
-	DevPodLastAppliedAnnotation            = "devpod.sh/last-applied-configuration"
+	DevPodInfoAnnotation                   = pkgconfig.BinaryName + ".sh/info"
+	DevPodLastAppliedAnnotation            = pkgconfig.BinaryName + ".sh/last-applied-configuration"
 	ClusterAutoscalerSaveToEvictAnnotation = "cluster-autoscaler.kubernetes.io/safe-to-evict"
 )
 
@@ -49,7 +52,7 @@ func (k *KubernetesDriver) RunDevContainer(
 	workspaceId = getID(workspaceId)
 
 	// namespace
-	if k.namespace != "" && k.options.CreateNamespace == "true" {
+	if k.namespace != "" && k.options.CreateNamespace == pkgconfig.BoolTrue {
 		err := k.createNamespace(ctx)
 		if err != nil {
 			return err
@@ -63,7 +66,10 @@ func (k *KubernetesDriver) RunDevContainer(
 		return err
 	} else if pvc == nil {
 		if options == nil {
-			return fmt.Errorf("no options provided and no persistent volume claim found for workspace '%s'", workspaceId)
+			return fmt.Errorf(
+				"no options provided and no persistent volume claim found for workspace '%s'",
+				workspaceId,
+			)
 		}
 
 		// create persistent volume claim
@@ -106,7 +112,12 @@ func (k *KubernetesDriver) runContainer(
 		if err != nil {
 			k.Log.Warn("Relative filepath: %v", err)
 		} else if strings.HasPrefix(rel, "..") {
-			k.Log.Warnf("Workspace volume mount needs to be the same as the workspace mount or a parent, skipping option. WorkspaceVolumeMount: %s, MountTarget: %s", k.options.WorkspaceVolumeMount, mount.Target)
+			k.Log.Warnf(
+				"Workspace volume mount needs to be the same as the workspace mount or a parent, skipping option. "+
+					"WorkspaceVolumeMount: %s, MountTarget: %s",
+				k.options.WorkspaceVolumeMount,
+				mount.Target,
+			)
 		} else {
 			mount.Target = k.options.WorkspaceVolumeMount
 			k.Log.Debugf("Using workspace volume mount: %s", k.options.WorkspaceVolumeMount)
@@ -130,7 +141,7 @@ func (k *KubernetesDriver) runContainer(
 	// get init containers
 	initContainers, err := k.getInitContainers(options, pod, initialize)
 	if err != nil {
-		return errors.Wrap(err, "build init container")
+		return fmt.Errorf("build init container: %w", err)
 	}
 
 	// loop over volume mounts
@@ -140,7 +151,11 @@ func (k *KubernetesDriver) runContainer(
 		if mount.Type == "bind" || mount.Type == "volume" {
 			volumeMounts = append(volumeMounts, volumeMount)
 		} else {
-			k.Log.Warnf("Unsupported mount type '%s' in mount '%s', will skip", mount.Type, mount.String())
+			k.Log.Warnf(
+				"Unsupported mount type '%s' in mount '%s', will skip",
+				mount.Type,
+				mount.String(),
+			)
 		}
 	}
 
@@ -158,7 +173,7 @@ func (k *KubernetesDriver) runContainer(
 	daemonConfig := ""
 	for k, v := range options.Env {
 		// filter out daemon config, that's going to be mounted through a secret
-		if k == config.WorkspaceDaemonConfigExtraEnvVar {
+		if k == pkgconfig.EnvWorkspaceDaemonConfig {
 			daemonConfig = v
 			continue
 		}
@@ -214,7 +229,8 @@ func (k *KubernetesDriver) runContainer(
 
 	// ensure pull secrets
 	pullSecretsCreated := false
-	if k.options.KubernetesPullSecretsEnabled == "true" {
+	if k.options.KubernetesPullSecretsEnabled == pkgconfig.BoolTrue &&
+		k.agentConfig.InjectDockerCredentials == pkgconfig.BoolTrue {
 		pullSecretsCreated, err = k.EnsurePullSecret(ctx, getPullSecretsName(id), options.Image)
 		if err != nil {
 			return err
@@ -222,13 +238,25 @@ func (k *KubernetesDriver) runContainer(
 	}
 
 	// create the pod manifest
-	pod.ObjectMeta.Name = id
-	pod.ObjectMeta.Labels = labels
+	pod.Name = id
+	pod.Labels = labels
 
 	pod.Spec.ServiceAccountName = serviceAccount
 	pod.Spec.NodeSelector = nodeSelector
 	pod.Spec.InitContainers = initContainers
-	pod.Spec.Containers = getContainers(pod, options.Image, options.Entrypoint, options.Cmd, envVars, volumeMounts, capabilities, resources, options.Privileged, k.options.StrictSecurity, daemonConfigSecretName)
+	pod.Spec.Containers = getContainers(
+		pod,
+		options.Image,
+		options.Entrypoint,
+		options.Cmd,
+		envVars,
+		volumeMounts,
+		capabilities,
+		resources,
+		options.Privileged,
+		k.options.StrictSecurity,
+		daemonConfigSecretName,
+	)
 	pod.Spec.Volumes = getVolumes(pod, id, daemonConfigSecretName)
 	// avoids a problem where attaching volumes with large repositories would cause an extremely long pod startup time
 	// because changing the ownership of all files takes longer than the kubelet expects it to
@@ -237,26 +265,32 @@ func (k *KubernetesDriver) runContainer(
 			FSGroupChangePolicy: ptr.To(corev1.FSGroupChangeOnRootMismatch),
 		}
 	}
-	if k.options.KubernetesPullSecretsEnabled == "true" && pullSecretsCreated {
+	if k.options.KubernetesPullSecretsEnabled == pkgconfig.BoolTrue && pullSecretsCreated {
 		pod.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: getPullSecretsName(id)}}
 	}
 	pod.Spec.RestartPolicy = corev1.RestartPolicyNever
 	// try to get existing pod
 	existingPod, err := k.getPod(ctx, id)
 	if err != nil {
-		return errors.Wrapf(err, "get pod: %s", id)
+		return fmt.Errorf("get pod: %s: %w", id, err)
 	}
 
 	if existingPod != nil {
 		existingOptions := &provider2.ProviderKubernetesDriverConfig{}
-		err := json.Unmarshal([]byte(existingPod.GetAnnotations()[DevPodLastAppliedAnnotation]), existingOptions)
+		err := json.Unmarshal(
+			[]byte(existingPod.GetAnnotations()[DevPodLastAppliedAnnotation]),
+			existingOptions,
+		)
 		if err != nil {
 			k.Log.Errorf("Error unmarshalling existing provider options, continuing...: %s", err)
 		}
 
 		// Nothing changed, can safely return
 		if optionsEqual(existingOptions, k.options) {
-			k.Log.Infof("Pod '%s' already exists and nothing changed, skipping update", existingPod.Name)
+			k.Log.Infof(
+				"Pod '%s' already exists and nothing changed, skipping update",
+				existingPod.Name,
+			)
 			return nil
 		}
 
@@ -264,7 +298,7 @@ func (k *KubernetesDriver) runContainer(
 		k.Log.Debug("Provider options changed")
 		err = k.waitPodDeleted(ctx, id)
 		if err != nil {
-			return errors.Wrapf(err, "stop devcontainer: %s", id)
+			return fmt.Errorf("stop devcontainer: %s: %w", id, err)
 		}
 	}
 
@@ -282,7 +316,7 @@ func (k *KubernetesDriver) runPod(ctx context.Context, id string, pod *corev1.Po
 	// set configuration before creating the pod
 	lastAppliedConfigRaw, err := json.Marshal(k.options)
 	if err != nil {
-		return errors.Wrap(err, "marshal last applied config")
+		return fmt.Errorf("marshal last applied config: %w", err)
 	}
 
 	if pod.Annotations == nil {
@@ -331,8 +365,8 @@ func getContainers(
 ) []corev1.Container {
 	if daemonConfigSecretName != "" {
 		volumeMounts = append(volumeMounts, corev1.VolumeMount{
-			Name:      "devpod-daemon-config",
-			MountPath: "/var/run/secrets/devpod",
+			Name:      DevContainerName + "-daemon-config",
+			MountPath: "/var/run/secrets/" + DevContainerName,
 		})
 	}
 	devPodContainer := corev1.Container{
@@ -352,7 +386,7 @@ func getContainers(
 		},
 	}
 
-	if strictSecurity == "true" {
+	if strictSecurity == pkgconfig.BoolTrue {
 		devPodContainer.SecurityContext = nil
 	}
 
@@ -373,10 +407,13 @@ func getContainers(
 		devPodContainer.Env = append(existingDevPodContainer.Env, devPodContainer.Env...)
 		devPodContainer.EnvFrom = existingDevPodContainer.EnvFrom
 		devPodContainer.Ports = existingDevPodContainer.Ports
-		devPodContainer.VolumeMounts = append(existingDevPodContainer.VolumeMounts, devPodContainer.VolumeMounts...)
+		devPodContainer.VolumeMounts = append(
+			existingDevPodContainer.VolumeMounts,
+			devPodContainer.VolumeMounts...)
 		devPodContainer.ImagePullPolicy = existingDevPodContainer.ImagePullPolicy
 
-		if devPodContainer.SecurityContext == nil && existingDevPodContainer.SecurityContext != nil {
+		if devPodContainer.SecurityContext == nil &&
+			existingDevPodContainer.SecurityContext != nil {
 			devPodContainer.SecurityContext = existingDevPodContainer.SecurityContext
 		}
 	}
@@ -388,7 +425,7 @@ func getContainers(
 func getVolumes(pod *corev1.Pod, id string, daemonConfigSecretName string) []corev1.Volume {
 	volumes := []corev1.Volume{
 		{
-			Name: "devpod",
+			Name: DevContainerName,
 			VolumeSource: corev1.VolumeSource{
 				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 					ClaimName: id,
@@ -399,7 +436,7 @@ func getVolumes(pod *corev1.Pod, id string, daemonConfigSecretName string) []cor
 
 	if daemonConfigSecretName != "" {
 		volumes = append(volumes, corev1.Volume{
-			Name: "devpod-daemon-config",
+			Name: DevContainerName + "-daemon-config",
 			VolumeSource: corev1.VolumeSource{
 				Secret: &corev1.SecretVolumeSource{
 					SecretName: daemonConfigSecretName,
@@ -422,32 +459,26 @@ func getVolumeMount(idx int, mount *config.Mount) corev1.VolumeMount {
 	}
 
 	return corev1.VolumeMount{
-		Name:      "devpod",
+		Name:      DevContainerName,
 		MountPath: mount.Target,
-		SubPath:   fmt.Sprintf("devpod/%s", subPath),
+		SubPath:   fmt.Sprintf(DevContainerName+"/%s", subPath),
 	}
 }
 
 func getLabels(pod *corev1.Pod, rawLabels string) (map[string]string, error) {
 	labels := map[string]string{}
-	if pod.ObjectMeta.Labels != nil {
-		for k, v := range pod.ObjectMeta.Labels {
-			labels[k] = v
-		}
+	if pod.Labels != nil {
+		maps.Copy(labels, pod.Labels)
 	}
 	if rawLabels != "" {
 		extraLabels, err := parseLabels(rawLabels)
 		if err != nil {
 			return nil, fmt.Errorf("parse labels: %w", err)
 		}
-		for k, v := range extraLabels {
-			labels[k] = v
-		}
+		maps.Copy(labels, extraLabels)
 	}
 	// make sure we don't overwrite the devpod labels
-	for k, v := range ExtraDevPodLabels {
-		labels[k] = v
-	}
+	maps.Copy(labels, ExtraDevPodLabels)
 
 	return labels, nil
 }
@@ -455,9 +486,7 @@ func getLabels(pod *corev1.Pod, rawLabels string) (map[string]string, error) {
 func getNodeSelector(pod *corev1.Pod, rawNodeSelector string) (map[string]string, error) {
 	nodeSelector := map[string]string{}
 	if pod.Spec.NodeSelector != nil {
-		for k, v := range pod.Spec.NodeSelector {
-			nodeSelector[k] = v
-		}
+		maps.Copy(nodeSelector, pod.Spec.NodeSelector)
 	}
 
 	if rawNodeSelector != "" {
@@ -465,9 +494,7 @@ func getNodeSelector(pod *corev1.Pod, rawNodeSelector string) (map[string]string
 		if err != nil {
 			return nil, fmt.Errorf("parsing node selector: %w", err)
 		}
-		for k, v := range selector {
-			nodeSelector[k] = v
-		}
+		maps.Copy(nodeSelector, selector)
 	}
 
 	return nodeSelector, nil
@@ -494,15 +521,15 @@ func (k *KubernetesDriver) StartDevContainer(ctx context.Context, workspaceId st
 }
 
 func getID(workspaceID string) string {
-	return "devpod-" + workspaceID
+	return DevContainerName + "-" + workspaceID
 }
 
 func getPullSecretsName(workspaceID string) string {
-	return fmt.Sprintf("devpod-pull-secret-%s", workspaceID)
+	return fmt.Sprintf(DevContainerName+"-pull-secret-%s", workspaceID)
 }
 
 func getDaemonSecretName(workspaceID string) string {
-	return fmt.Sprintf("devpod-daemon-secret-%s", workspaceID)
+	return fmt.Sprintf(DevContainerName+"-daemon-secret-%s", workspaceID)
 }
 
 func optionsEqual(a, b *provider2.ProviderKubernetesDriverConfig) bool {

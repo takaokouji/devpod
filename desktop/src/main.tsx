@@ -6,10 +6,12 @@ import { StrictMode } from "react"
 import ReactDOM from "react-dom/client"
 import { Location, RouterProvider } from "react-router"
 import "@xterm/xterm/css/xterm.css"
-import { ThemeProvider } from "./Theme"
+import "./assets/fonts.css"
+import { ThemeProvider } from "./Theme/ThemeProvider"
 import { SettingsProvider } from "./contexts"
 import { router } from "./routes"
-import { client } from "./client"
+import { client } from "./client/client"
+import { BINARY_NAME } from "./client/repo"
 import { ColorModeScript } from "@chakra-ui/react"
 
 dayjs.extend(relativeTime)
@@ -30,7 +32,7 @@ const logger: Logger | undefined = import.meta.env.PROD
 const queryClient = new QueryClient({ logger })
 
 let render = true
-const l = localStorage.getItem("devpod-location-current") // check usePreserveLocation before changing this
+const l = localStorage.getItem(`${BINARY_NAME}-location-current`) // check usePreserveLocation before changing this
 if (l) {
   const loc = JSON.parse(l) as Location
   if (window.location.pathname !== loc.pathname) {
@@ -45,6 +47,7 @@ if (render) {
 // force chakra to determine color mode on startup
 localStorage.removeItem("chakra-ui-color-mode")
 
+// eslint-disable-next-line react-refresh/only-export-components
 function Root() {
   return (
     <StrictMode>

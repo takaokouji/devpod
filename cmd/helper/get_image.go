@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/loft-sh/devpod/cmd/flags"
-	"github.com/loft-sh/devpod/pkg/image"
+	"github.com/skevetter/devpod/cmd/flags"
+	"github.com/skevetter/devpod/pkg/image"
 	"github.com/spf13/cobra"
 )
 
@@ -14,7 +14,7 @@ type GetImageCommand struct {
 	*flags.GlobalFlags
 }
 
-// NewGetImageCmd creates a new command
+// NewGetImageCmd creates a new command.
 func NewGetImageCmd(flags *flags.GlobalFlags) *cobra.Command {
 	cmd := &GetImageCommand{
 		GlobalFlags: flags,

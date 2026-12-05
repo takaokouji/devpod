@@ -5,11 +5,10 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/loft-sh/devpod/cmd/flags"
-	"github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/devpod/pkg/workspace"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
+	"github.com/skevetter/devpod/cmd/flags"
+	"github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/devpod/pkg/workspace"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
@@ -17,7 +16,7 @@ type GetProviderNameCmd struct {
 	*flags.GlobalFlags
 }
 
-// NewGetProviderNameCmd creates a new command
+// NewGetProviderNameCmd creates a new command.
 func NewGetProviderNameCmd(flags *flags.GlobalFlags) *cobra.Command {
 	cmd := &GetProviderNameCmd{
 		GlobalFlags: flags,
@@ -25,8 +24,8 @@ func NewGetProviderNameCmd(flags *flags.GlobalFlags) *cobra.Command {
 	shellCmd := &cobra.Command{
 		Use:   "get-provider-name",
 		Short: "Retrieves a provider name",
-		RunE: func(_ *cobra.Command, args []string) error {
-			return cmd.Run(context.Background(), args)
+		RunE: func(cobraCmd *cobra.Command, args []string) error {
+			return cmd.Run(cobraCmd.Context(), args)
 		},
 	}
 
@@ -40,12 +39,12 @@ func (cmd *GetProviderNameCmd) Run(ctx context.Context, args []string) error {
 
 	providerRaw, _, err := workspace.ResolveProvider(args[0], log.Default.ErrorStreamOnly())
 	if err != nil {
-		return errors.Wrap(err, "resolve provider")
+		return fmt.Errorf("resolve provider: %w", err)
 	}
 
 	providerConfig, err := provider.ParseProvider(bytes.NewReader(providerRaw))
 	if err != nil {
-		return errors.Wrap(err, "parse provider")
+		return fmt.Errorf("parse provider: %w", err)
 	}
 
 	fmt.Print(providerConfig.Name)

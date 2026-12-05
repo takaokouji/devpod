@@ -4,19 +4,32 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
+	"al.essio.dev/pkg/shellescape"
+	dockerconfig "github.com/containers/image/v5/pkg/docker/config"
 	"github.com/docker/cli/cli/config"
 	"github.com/docker/cli/cli/config/types"
-	"github.com/loft-sh/devpod/pkg/command"
-	"github.com/loft-sh/devpod/pkg/docker"
-	"github.com/loft-sh/devpod/pkg/file"
-	"github.com/loft-sh/devpod/pkg/random"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
-
-	dockerconfig "github.com/containers/image/v5/pkg/docker/config"
+	"github.com/skevetter/devpod/pkg/command"
+	pkgconfig "github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/docker"
+	"github.com/skevetter/devpod/pkg/file"
+	"github.com/skevetter/devpod/pkg/random"
+	"github.com/skevetter/log"
 )
+
+const (
+	windowsOS = "windows"
+)
+
+func appendToPath(dir string) error {
+	pathSep := ":"
+	if runtime.GOOS == windowsOS {
+		pathSep = ";"
+	}
+	return os.Setenv("PATH", os.Getenv("PATH")+pathSep+dir)
+}
 
 type Request struct {
 	// If ServerURL is empty its a list request
@@ -57,13 +70,18 @@ func ConfigureCredentialsContainer(userName string, port int, log log.Logger) er
 
 const AzureContainerRegistryUsername = "00000000-0000-0000-0000-000000000000"
 
-func configureCredentials(userName, shebang string, targetDir, configDir string, port int, log log.Logger) error {
+func configureCredentials(
+	userName, shebang string,
+	targetDir, configDir string,
+	port int,
+	log log.Logger,
+) error {
 	binaryPath, err := os.Executable()
 	if err != nil {
 		return err
 	}
 
-	err = file.MkdirAll(userName, configDir, 0755)
+	err = file.MkdirAll(userName, configDir, 0o755)
 	if err != nil {
 		return err
 	}
@@ -74,15 +92,40 @@ func configureCredentials(userName, shebang string, targetDir, configDir string,
 	}
 
 	// write credentials helper
-	credentialHelperPath := filepath.Join(targetDir, "docker-credential-devpod")
-	log.Debugf("Wrote docker credentials helper to %s", credentialHelperPath)
-	err = os.WriteFile(credentialHelperPath, []byte(fmt.Sprintf(shebang+`
-'%s' agent docker-credentials --port '%d' "$@"`, binaryPath, port)), 0755)
-	if err != nil {
-		return errors.Wrap(err, "write credential helper")
+	helperName := pkgconfig.DockerCredentialHelperName
+	if runtime.GOOS == windowsOS {
+		helperName += ".cmd"
+	}
+	credentialHelperPath := filepath.Join(targetDir, helperName)
+
+	var helperContent []byte
+	if runtime.GOOS == windowsOS {
+		escapedPath := strings.ReplaceAll(binaryPath, "%", "%%")
+		script := fmt.Sprintf(
+			"@echo off\r\n\"%s\" agent docker-credentials --port %d %%*\r\n",
+			escapedPath,
+			port,
+		)
+		helperContent = []byte(script)
+	} else {
+		cmd := shellescape.QuoteCommand([]string{
+			binaryPath,
+			"agent",
+			"docker-credentials",
+			"--port",
+			fmt.Sprintf("%d", port),
+		})
+		helperContent = []byte(shebang + "\n" + cmd + ` "$@"` + "\n")
 	}
 
-	dockerConfig.CredentialsStore = "devpod"
+	log.Debugf("Wrote docker credentials helper to %s", credentialHelperPath)
+	// #nosec G306 -- executable file needs 0755 permissions
+	err = os.WriteFile(credentialHelperPath, helperContent, 0o755)
+	if err != nil {
+		return fmt.Errorf("write credential helper: %w", err)
+	}
+
+	dockerConfig.CredentialsStore = pkgconfig.BinaryName
 	err = dockerConfig.Save()
 	if err != nil {
 		return err
@@ -98,7 +141,14 @@ func configureCredentials(userName, shebang string, targetDir, configDir string,
 
 func ConfigureCredentialsDockerless(targetFolder string, port int, log log.Logger) (string, error) {
 	dockerConfigDir := filepath.Join(targetFolder, ".cache", random.String(6))
-	err := configureCredentials("", "#!/.dockerless/bin/sh", dockerConfigDir, dockerConfigDir, port, log)
+	err := configureCredentials(
+		"",
+		"#!/.dockerless/bin/sh",
+		dockerConfigDir,
+		dockerConfigDir,
+		port,
+		log,
+	)
 	if err != nil {
 		_ = os.RemoveAll(dockerConfigDir)
 		return "", err
@@ -110,7 +160,7 @@ func ConfigureCredentialsDockerless(targetFolder string, port int, log log.Logge
 		return "", err
 	}
 
-	err = os.Setenv("PATH", os.Getenv("PATH")+":"+dockerConfigDir)
+	err = appendToPath(dockerConfigDir)
 	if err != nil {
 		_ = os.RemoveAll(dockerConfigDir)
 		return "", err
@@ -133,7 +183,7 @@ func ConfigureCredentialsMachine(targetFolder string, port int, log log.Logger) 
 		return "", err
 	}
 
-	err = os.Setenv("PATH", os.Getenv("PATH")+":"+dockerConfigDir)
+	err = appendToPath(dockerConfigDir)
 	if err != nil {
 		_ = os.RemoveAll(dockerConfigDir)
 		return "", err

@@ -12,12 +12,13 @@ import (
 	"path/filepath"
 	"time"
 
-	devpodlog "github.com/loft-sh/devpod/pkg/log"
-	"github.com/loft-sh/devpod/pkg/platform/client"
-	"github.com/loft-sh/devpod/pkg/ts"
-	"github.com/loft-sh/log"
 	"github.com/sirupsen/logrus"
-	"tailscale.com/client/tailscale"
+	"github.com/skevetter/devpod/pkg/config"
+	devpodlog "github.com/skevetter/devpod/pkg/log"
+	"github.com/skevetter/devpod/pkg/platform/client"
+	"github.com/skevetter/devpod/pkg/ts"
+	"github.com/skevetter/log"
+	"tailscale.com/client/local"
 	"tailscale.com/tsnet"
 	"tailscale.com/types/netmap"
 )
@@ -52,7 +53,15 @@ func Init(ctx context.Context, config InitConfig) (*Daemon, error) {
 	}
 
 	platformConfig := config.PlatformClient.Config()
-	tsServer, lc, err := newTSServer(ctx, platformConfig.Host, platformConfig.AccessKey, config.UserName, config.RootDir, platformConfig.Insecure, log)
+	tsServer, lc, err := newTSServer(
+		ctx,
+		platformConfig.Host,
+		platformConfig.AccessKey,
+		config.UserName,
+		config.RootDir,
+		platformConfig.Insecure,
+		log,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("create tailscale server: %w", err)
 	}
@@ -70,6 +79,7 @@ func Init(ctx context.Context, config InitConfig) (*Daemon, error) {
 		log:            log,
 	}, nil
 }
+
 func (d *Daemon) Start(ctx context.Context) error {
 	errChan := make(chan error, 1)
 
@@ -138,7 +148,7 @@ func (d *Daemon) Listen(ln net.Listener) error {
 }
 
 func (d *Daemon) handler(conn net.Conn, dialFunc dialFunc) {
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	backendConn, err := dialFunc(ctx)
@@ -146,7 +156,7 @@ func (d *Daemon) handler(conn net.Conn, dialFunc dialFunc) {
 		d.log.Error("dial: %v", err)
 		return
 	}
-	defer backendConn.Close()
+	defer func() { _ = backendConn.Close() }()
 
 	errChan := make(chan error, 1)
 	go func() {
@@ -184,8 +194,12 @@ func initLogging(rootDir string, debug bool) log.Logger {
 
 	logPath := filepath.Join(rootDir, "daemon.log")
 	logger := log.NewFileLogger(logPath, logLevel)
-	if os.Getenv("DEVPOD_UI") != "true" {
-		logger = devpodlog.NewCombinedLogger(logLevel, logger, log.NewStreamLogger(os.Stdout, os.Stderr, logLevel))
+	if os.Getenv(config.EnvUI) != config.BoolTrue {
+		logger = devpodlog.NewCombinedLogger(
+			logLevel,
+			logger,
+			log.NewStreamLogger(os.Stdout, os.Stderr, logLevel),
+		)
 	}
 
 	return logger
@@ -193,7 +207,7 @@ func initLogging(rootDir string, debug bool) log.Logger {
 
 type dialFunc func(context.Context) (net.Conn, error)
 
-func dialTS(lc *tailscale.LocalClient) dialFunc {
+func dialTS(lc *local.Client) dialFunc {
 	return func(ctx context.Context) (net.Conn, error) {
 		return lc.Dial(ctx, "tcp", "local-tailscaled.sock:80")
 	}
@@ -208,7 +222,7 @@ func dialLocal(l *localServer) dialFunc {
 type clientType string
 
 var (
-	devPodClientType    clientType = "devpod"
+	devPodClientType    clientType = clientType(config.BinaryName)
 	tailscaleClientType clientType = "tailscale"
 )
 

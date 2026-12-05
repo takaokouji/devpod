@@ -7,11 +7,11 @@ import (
 	"os"
 	"time"
 
-	"github.com/loft-sh/devpod/cmd/flags"
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/devcontainer"
-	"github.com/loft-sh/log"
 	"github.com/sirupsen/logrus"
+	"github.com/skevetter/devpod/cmd/flags"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/devcontainer"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
@@ -28,7 +28,7 @@ type GetWorkspaceConfigCommandResult struct {
 	ConfigPaths     []string `json:"configPaths"`
 }
 
-// NewGetWorkspaceConfigCommand creates a new command
+// NewGetWorkspaceConfigCommand creates a new command.
 func NewGetWorkspaceConfigCommand(flags *flags.GlobalFlags) *cobra.Command {
 	cmd := &GetWorkspaceConfigCommand{
 		GlobalFlags: flags,
@@ -51,24 +51,30 @@ func NewGetWorkspaceConfigCommand(flags *flags.GlobalFlags) *cobra.Command {
 		},
 	}
 
-	shellCmd.Flags().DurationVar(&cmd.timeout, "timeout", 10*time.Second, "Timeout for the command, 10 seconds by default")
-	shellCmd.Flags().IntVar(&cmd.maxDepth, "max-depth", 3, "Maximum depth to search for devcontainer files")
+	shellCmd.Flags().
+		DurationVar(&cmd.timeout, "timeout", 10*time.Second, "Timeout for the command, 10 seconds by default")
+	shellCmd.Flags().
+		IntVar(&cmd.maxDepth, "max-depth", 3, "Maximum depth to search for devcontainer files")
 
 	return shellCmd
 }
 
-func (cmd *GetWorkspaceConfigCommand) Run(ctx context.Context, devPodConfig *config.Config, args []string) error {
+func (cmd *GetWorkspaceConfigCommand) Run(
+	ctx context.Context,
+	devPodConfig *config.Config,
+	args []string,
+) error {
 	if len(args) != 1 {
 		return fmt.Errorf("workspace source is missing")
 	}
 	rawSource := args[0]
 
 	level := log.Default.GetLevel()
-	if cmd.GlobalFlags.Debug {
+	if cmd.Debug {
 		level = logrus.DebugLevel
 	}
 	var logger log.Logger = log.NewStdoutLogger(os.Stdin, os.Stdout, os.Stderr, level)
-	if os.Getenv("DEVPOD_UI") == "true" {
+	if os.Getenv(config.EnvUI) == config.BoolTrue {
 		logger = log.Discard
 	}
 	logger.Debugf("Resolving devcontainer config for source: %s", rawSource)
@@ -79,7 +85,7 @@ func (cmd *GetWorkspaceConfigCommand) Run(ctx context.Context, devPodConfig *con
 	done := make(chan *devcontainer.GetWorkspaceConfigResult, 1)
 	errChan := make(chan error, 1)
 
-	tmpDir, err := os.MkdirTemp("", "devpod")
+	tmpDir, err := os.MkdirTemp("", config.BinaryName)
 	if err != nil {
 		return err
 	}
@@ -87,7 +93,16 @@ func (cmd *GetWorkspaceConfigCommand) Run(ctx context.Context, devPodConfig *con
 		_ = os.RemoveAll(tmpDir)
 	}()
 	go func() {
-		result, err := devcontainer.FindDevcontainerFiles(ctx, rawSource, tmpDir, cmd.maxDepth, devPodConfig.ContextOption(config.ContextOptionSSHStrictHostKeyChecking) == "true", logger)
+		result, err := devcontainer.FindDevcontainerFiles(
+			ctx,
+			rawSource,
+			tmpDir,
+			cmd.maxDepth,
+			devPodConfig.ContextOption(
+				config.ContextOptionSSHStrictHostKeyChecking,
+			) == config.BoolTrue,
+			logger,
+		)
 		if err != nil {
 			errChan <- err
 			return

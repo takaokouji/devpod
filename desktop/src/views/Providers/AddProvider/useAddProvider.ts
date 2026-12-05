@@ -1,7 +1,7 @@
 import { UseMutationOptions, useMutation, useQueryClient } from "@tanstack/react-query"
-import { client } from "../../../client"
-import { QueryKeys } from "../../../queryKeys"
-import { TAddProviderConfig, TProviderID } from "../../../types"
+import { client } from "@/client/client"
+import { QueryKeys } from "@/queryKeys"
+import { TAddProviderConfig, TProviderID } from "@/types"
 
 type TAddUserMutationOptions = UseMutationOptions<
   Readonly<{
@@ -30,7 +30,7 @@ export function useAddProvider({ onSuccess, onError }: TUseAddProvider) {
       // list all providers
       let providers = (await client.providers.listAll()).unwrap()
       if (providers?.[providerID]) {
-        if (!providers[providerID]?.state?.initialized) {
+        if (!providers[providerID].state?.initialized) {
           ;(await client.providers.remove(providerID)).unwrap()
         } else {
           throw new Error(

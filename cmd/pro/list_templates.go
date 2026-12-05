@@ -5,17 +5,17 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/loft-sh/devpod/cmd/pro/flags"
-	"github.com/loft-sh/devpod/pkg/client/clientimplementation"
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/platform"
-	"github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/log"
 	"github.com/sirupsen/logrus"
+	"github.com/skevetter/devpod/cmd/pro/flags"
+	"github.com/skevetter/devpod/pkg/client/clientimplementation"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/platform"
+	"github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-// ListTemplatesCmd holds the cmd flags
+// ListTemplatesCmd holds the cmd flags.
 type ListTemplatesCmd struct {
 	*flags.GlobalFlags
 	Log log.Logger
@@ -24,7 +24,7 @@ type ListTemplatesCmd struct {
 	Project string
 }
 
-// NewListTemplatesCmd creates a new command
+// NewListTemplatesCmd creates a new command.
 func NewListTemplatesCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 	cmd := &ListTemplatesCmd{
 		GlobalFlags: globalFlags,
@@ -35,7 +35,13 @@ func NewListTemplatesCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 		Short:  "List templates",
 		Hidden: true,
 		RunE: func(cobraCmd *cobra.Command, args []string) error {
-			devPodConfig, provider, err := findProProvider(cobraCmd.Context(), cmd.Context, cmd.Provider, cmd.Host, cmd.Log)
+			devPodConfig, provider, err := findProProvider(
+				cobraCmd.Context(),
+				cmd.Context,
+				cmd.Provider,
+				cmd.Host,
+				cmd.Log,
+			)
 			if err != nil {
 				return err
 			}
@@ -52,27 +58,27 @@ func NewListTemplatesCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 	return c
 }
 
-func (cmd *ListTemplatesCmd) Run(ctx context.Context, devPodConfig *config.Config, provider *provider.ProviderConfig) error {
+func (cmd *ListTemplatesCmd) Run(
+	ctx context.Context,
+	devPodConfig *config.Config,
+	provider *provider.ProviderConfig,
+) error {
 	opts := devPodConfig.ProviderOptions(provider.Name)
 	opts[platform.ProjectEnv] = config.OptionValue{Value: cmd.Project}
 
 	// ignore --debug because we tunnel json through stdio
 	cmd.Log.SetLevel(logrus.InfoLevel)
 	var buf bytes.Buffer
-	err := clientimplementation.RunCommandWithBinaries(
-		ctx,
-		"listTemplates",
-		provider.Exec.Proxy.List.Templates,
-		devPodConfig.DefaultContext,
-		nil,
-		nil,
-		opts,
-		provider,
-		nil,
-		nil,
-		&buf,
-		nil,
-		cmd.Log)
+	err := clientimplementation.RunCommandWithBinaries(clientimplementation.CommandOptions{
+		Ctx:     ctx,
+		Name:    "listTemplates",
+		Command: provider.Exec.Proxy.List.Templates,
+		Context: devPodConfig.DefaultContext,
+		Options: opts,
+		Config:  provider,
+		Stdout:  &buf,
+		Log:     cmd.Log,
+	})
 	if err != nil {
 		return fmt.Errorf("list templates with provider \"%s\": %w", provider.Name, err)
 	}

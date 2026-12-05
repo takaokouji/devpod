@@ -4,84 +4,95 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
 
-	"github.com/charmbracelet/huh"
-	"github.com/loft-sh/devpod/pkg/client"
-	"github.com/loft-sh/devpod/pkg/client/clientimplementation"
-	"github.com/loft-sh/devpod/pkg/client/clientimplementation/daemonclient"
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/encoding"
-	"github.com/loft-sh/devpod/pkg/file"
-	"github.com/loft-sh/devpod/pkg/git"
-	"github.com/loft-sh/devpod/pkg/ide/ideparse"
-	"github.com/loft-sh/devpod/pkg/image"
-	"github.com/loft-sh/devpod/pkg/platform"
-	providerpkg "github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/devpod/pkg/types"
-	"github.com/loft-sh/log"
-	"github.com/loft-sh/log/terminal"
+	"charm.land/huh/v2"
+	"github.com/skevetter/devpod/pkg/client"
+	"github.com/skevetter/devpod/pkg/client/clientimplementation"
+	"github.com/skevetter/devpod/pkg/client/clientimplementation/daemonclient"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/encoding"
+	"github.com/skevetter/devpod/pkg/file"
+	"github.com/skevetter/devpod/pkg/git"
+	"github.com/skevetter/devpod/pkg/ide/ideparse"
+	"github.com/skevetter/devpod/pkg/image"
+	"github.com/skevetter/devpod/pkg/platform"
+	providerpkg "github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/devpod/pkg/types"
+	"github.com/skevetter/log"
+	"github.com/skevetter/log/terminal"
 )
 
-// Resolve takes the `devpod up|build` CLI input and either finds an existing workspace or creates a new one
+var errProvideWorkspaceArg = errors.New(
+	"please provide a workspace name, e.g. 'devpod up ./my-folder', " +
+		"'devpod up github.com/my-org/my-repo' or 'devpod up ubuntu'")
+
+// RemoteCreator defines the interface for clients that support remote workspace creation.
+// This interface is implemented by ProxyClient and DaemonClient to enable workspace
+// creation on remote platforms.
+type RemoteCreator interface {
+	Create(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) error
+}
+
+// Resolve takes the `devpod up|build` CLI input and either finds an existing workspace or creates a new one.
+type ResolveParams struct {
+	IDE                  string
+	IDEOptions           []string
+	Args                 []string
+	DesiredID            string
+	DesiredMachine       string
+	ProviderUserOptions  []string
+	ReconfigureProvider  bool
+	DevContainerImage    string
+	DevContainerPath     string
+	SSHConfigPath        string
+	SSHConfigIncludePath string
+	Source               *providerpkg.WorkspaceSource
+	UID                  string
+	ChangeLastUsed       bool
+	Owner                platform.OwnerFilter
+}
+
 func Resolve(
 	ctx context.Context,
 	devPodConfig *config.Config,
-	ide string,
-	ideOptions []string,
-	args []string,
-	desiredID,
-	desiredMachine string,
-	providerUserOptions []string,
-	reconfigureProvider bool,
-	devContainerImage string,
-	devContainerPath string,
-	sshConfigPath string,
-	source *providerpkg.WorkspaceSource,
-	uid string,
-	changeLastUsed bool,
-	owner platform.OwnerFilter,
+	params ResolveParams,
 	log log.Logger,
 ) (client.BaseWorkspaceClient, error) {
 	// verify desired id
-	if desiredID != "" {
-		if providerpkg.ProviderNameRegEx.MatchString(desiredID) {
-			return nil, fmt.Errorf("workspace name can only include smaller case letters, numbers or dashes")
-		} else if len(desiredID) > 48 {
+	if params.DesiredID != "" {
+		if providerpkg.ProviderNameRegEx.MatchString(params.DesiredID) {
+			return nil, fmt.Errorf(
+				"workspace name can only include lower case letters, numbers or dashes",
+			)
+		} else if len(params.DesiredID) > 48 {
 			return nil, fmt.Errorf("workspace name cannot be longer than 48 characters")
 		}
 	}
 
 	// resolve workspace
-	provider, workspace, machine, err := resolveWorkspace(
-		ctx,
-		devPodConfig,
-		args,
-		desiredID,
-		desiredMachine,
-		providerUserOptions,
-		sshConfigPath,
-		source,
-		uid,
-		changeLastUsed,
-		owner,
-		log,
-	)
+	provider, workspace, machine, err := resolveWorkspace(ctx, devPodConfig, params, log)
 	if err != nil {
 		return nil, err
 	}
 
 	// configure ide
-	workspace, err = ideparse.RefreshIDEOptions(devPodConfig, workspace, ide, ideOptions)
+	workspace, err = ideparse.RefreshIDEOptions(
+		devPodConfig,
+		workspace,
+		params.IDE,
+		params.IDEOptions,
+	)
 	if err != nil {
 		return nil, err
 	}
 
 	// configure dev container source
-	if devContainerImage != "" && workspace.DevContainerImage != devContainerImage {
-		workspace.DevContainerImage = devContainerImage
+	if params.DevContainerImage != "" && workspace.DevContainerImage != params.DevContainerImage {
+		workspace.DevContainerImage = params.DevContainerImage
 
 		err = providerpkg.SaveWorkspaceConfig(workspace)
 		if err != nil {
@@ -90,8 +101,8 @@ func Resolve(
 	}
 
 	// configure dev container source
-	if devContainerPath != "" && workspace.DevContainerPath != devContainerPath {
-		workspace.DevContainerPath = devContainerPath
+	if params.DevContainerPath != "" && workspace.DevContainerPath != params.DevContainerPath {
+		workspace.DevContainerPath = params.DevContainerPath
 
 		err = providerpkg.SaveWorkspaceConfig(workspace)
 		if err != nil {
@@ -114,7 +125,7 @@ func Resolve(
 	}
 
 	// refresh provider options
-	err = client.RefreshOptions(ctx, providerUserOptions, reconfigureProvider)
+	err = client.RefreshOptions(ctx, params.ProviderUserOptions, params.ReconfigureProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -122,57 +133,97 @@ func Resolve(
 	return client, nil
 }
 
-func getWorkspaceClient(devPodConfig *config.Config, provider *providerpkg.ProviderConfig, workspace *providerpkg.Workspace, machine *providerpkg.Machine, log log.Logger) (client.BaseWorkspaceClient, error) {
+func getWorkspaceClient(
+	devPodConfig *config.Config,
+	provider *providerpkg.ProviderConfig,
+	workspace *providerpkg.Workspace,
+	machine *providerpkg.Machine,
+	log log.Logger,
+) (client.BaseWorkspaceClient, error) {
 	if provider.IsProxyProvider() {
 		return clientimplementation.NewProxyClient(devPodConfig, provider, workspace, log)
 	} else if provider.IsDaemonProvider() {
 		return daemonclient.New(devPodConfig, provider, workspace, log)
 	} else {
-		return clientimplementation.NewWorkspaceClient(devPodConfig, provider, workspace, machine, log)
+		return clientimplementation.NewWorkspaceClient(
+			devPodConfig,
+			provider,
+			workspace,
+			machine,
+			log,
+		)
 	}
 }
 
-// Get tries to retrieve an already existing workspace
-func Get(ctx context.Context, devPodConfig *config.Config, args []string, changeLastUsed bool, owner platform.OwnerFilter, localOnly bool, log log.Logger) (client.BaseWorkspaceClient, error) {
-	var (
-		provider  *providerpkg.ProviderConfig
-		workspace *providerpkg.Workspace
-		machine   *providerpkg.Machine
-		err       error
-	)
+// GetOptions holds the parameters for retrieving an existing workspace.
+type GetOptions struct {
+	DevPodConfig   *config.Config
+	Args           []string
+	ChangeLastUsed bool
+	Owner          platform.OwnerFilter
+	LocalOnly      bool
+	Log            log.Logger
+}
 
-	// check if we have no args
-	if len(args) == 0 {
-		provider, workspace, machine, err = selectWorkspace(ctx, devPodConfig, changeLastUsed, "", owner, log)
+// Get tries to retrieve an already existing workspace.
+func Get(ctx context.Context, opts GetOptions) (client.BaseWorkspaceClient, error) {
+	if len(opts.Args) == 0 {
+		provider, workspace, machine, err := selectWorkspace(
+			ctx,
+			opts.DevPodConfig,
+			selectWorkspaceParams{
+				changeLastUsed:       opts.ChangeLastUsed,
+				sshConfigPath:        "",
+				sshConfigIncludePath: "",
+				owner:                opts.Owner,
+				localOnly:            opts.LocalOnly,
+			},
+			opts.Log,
+		)
 		if err != nil {
 			return nil, err
 		}
-	} else {
-		if localOnly {
-			workspace = findLocalWorkspace(ctx, devPodConfig, args, "", log)
-		} else {
-			workspace = findWorkspace(ctx, devPodConfig, args, "", owner, log)
-		}
-		if workspace == nil {
-			return nil, fmt.Errorf("workspace %s doesn't exist", args[0])
-		}
 
-		provider, workspace, machine, err = loadExistingWorkspace(devPodConfig, workspace.ID, changeLastUsed, log)
-		if err != nil {
-			return nil, err
-		}
+		return getWorkspaceClient(opts.DevPodConfig, provider, workspace, machine, opts.Log)
 	}
 
-	client, err := getWorkspaceClient(devPodConfig, provider, workspace, machine, log)
+	workspace := findWorkspaceByArgs(ctx, opts)
+	if workspace == nil {
+		return nil, fmt.Errorf("workspace not found for args: %v", opts.Args)
+	}
+
+	provider, workspace, machine, err := loadExistingWorkspace(
+		opts.DevPodConfig,
+		workspace.ID,
+		opts.ChangeLastUsed,
+		opts.Log,
+	)
 	if err != nil {
 		return nil, err
 	}
 
-	return client, nil
+	return getWorkspaceClient(opts.DevPodConfig, provider, workspace, machine, opts.Log)
 }
 
-// Exists checks if the given workspace already exists
-func Exists(ctx context.Context, devPodConfig *config.Config, args []string, workspaceID string, owner platform.OwnerFilter, log log.Logger) string {
+func findWorkspaceByArgs(
+	ctx context.Context,
+	opts GetOptions,
+) *providerpkg.Workspace {
+	if opts.LocalOnly {
+		return findLocalWorkspace(opts.DevPodConfig, opts.Args, "", opts.Log)
+	}
+	return findWorkspace(ctx, opts.DevPodConfig, opts.Args, "", opts.Owner, opts.Log)
+}
+
+// Exists checks if the given workspace already exists.
+func Exists(
+	ctx context.Context,
+	devPodConfig *config.Config,
+	args []string,
+	workspaceID string,
+	owner platform.OwnerFilter,
+	log log.Logger,
+) string {
 	workspace := findWorkspace(ctx, devPodConfig, args, workspaceID, owner, log)
 	if workspace == nil {
 		return ""
@@ -184,83 +235,96 @@ func Exists(ctx context.Context, devPodConfig *config.Config, args []string, wor
 func resolveWorkspace(
 	ctx context.Context,
 	devPodConfig *config.Config,
-	args []string,
-	desiredID,
-	desiredMachine string,
-	providerUserOptions []string,
-	sshConfigPath string,
-	source *providerpkg.WorkspaceSource,
-	uid string,
-	changeLastUsed bool,
-	owner platform.OwnerFilter,
+	params ResolveParams,
 	log log.Logger,
 ) (*providerpkg.ProviderConfig, *providerpkg.Workspace, *providerpkg.Machine, error) {
 	// check if we have no args
-	if len(args) == 0 {
-		if desiredID != "" {
-			workspace := findWorkspace(ctx, devPodConfig, nil, desiredID, owner, log)
+	if len(params.Args) == 0 {
+		if params.DesiredID != "" {
+			workspace := findWorkspace(ctx, devPodConfig, nil, params.DesiredID, params.Owner, log)
 			if workspace == nil {
-				return nil, nil, nil, fmt.Errorf("workspace %s doesn't exist", desiredID)
+				return nil, nil, nil, fmt.Errorf("workspace %s doesn't exist", params.DesiredID)
 			}
-			return loadExistingWorkspace(devPodConfig, workspace.ID, changeLastUsed, log)
+			return loadExistingWorkspace(devPodConfig, workspace.ID, params.ChangeLastUsed, log)
 		}
 
-		return selectWorkspace(ctx, devPodConfig, changeLastUsed, sshConfigPath, owner, log)
+		return selectWorkspace(ctx, devPodConfig, selectWorkspaceParams{
+			changeLastUsed:       params.ChangeLastUsed,
+			sshConfigPath:        params.SSHConfigPath,
+			sshConfigIncludePath: params.SSHConfigIncludePath,
+			owner:                params.Owner,
+		}, log)
 	}
 
 	// check if workspace already exists
-	isLocalPath, name := file.IsLocalDir(args[0])
+	isLocalPath, name := file.IsLocalDir(params.Args[0])
 
 	// convert to id
 	workspaceID := ToID(name)
 
 	// check if desired id already exists
-	if desiredID != "" {
-		if Exists(ctx, devPodConfig, nil, desiredID, owner, log) != "" {
-			log.Debugf("Workspace %s already exists", desiredID)
-			return loadExistingWorkspace(devPodConfig, desiredID, changeLastUsed, log)
+	if params.DesiredID != "" {
+		if Exists(ctx, devPodConfig, nil, params.DesiredID, params.Owner, log) != "" {
+			log.Debugf("workspace ID already exists: desiredID=%s", params.DesiredID)
+			return loadExistingWorkspace(devPodConfig, params.DesiredID, params.ChangeLastUsed, log)
 		}
 
 		// set desired id
-		workspaceID = desiredID
-	} else if Exists(ctx, devPodConfig, nil, workspaceID, owner, log) != "" {
-		log.Debugf("Workspace %s already exists", workspaceID)
-		return loadExistingWorkspace(devPodConfig, workspaceID, changeLastUsed, log)
+		workspaceID = params.DesiredID
+	} else if Exists(ctx, devPodConfig, nil, workspaceID, params.Owner, log) != "" {
+		log.Debugf("workspace already exists: workspaceID=%s", workspaceID)
+		return loadExistingWorkspace(devPodConfig, workspaceID, params.ChangeLastUsed, log)
 	}
 
 	// create workspace
 	provider, workspace, machine, err := createWorkspace(
 		ctx,
 		devPodConfig,
-		workspaceID,
-		name,
-		desiredMachine,
-		providerUserOptions,
-		sshConfigPath,
-		source,
-		isLocalPath,
-		uid,
+		createWorkspaceParams{
+			workspaceID:          workspaceID,
+			name:                 name,
+			desiredMachine:       params.DesiredMachine,
+			providerUserOptions:  params.ProviderUserOptions,
+			sshConfigPath:        params.SSHConfigPath,
+			sshConfigIncludePath: params.SSHConfigIncludePath,
+			source:               params.Source,
+			isLocalPath:          isLocalPath,
+			uid:                  params.UID,
+		},
 		log,
 	)
 	if err != nil {
-		_ = clientimplementation.DeleteWorkspaceFolder(devPodConfig.DefaultContext, workspaceID, sshConfigPath, log)
+		_ = clientimplementation.DeleteWorkspaceFolder(
+			clientimplementation.DeleteWorkspaceFolderParams{
+				Context:              devPodConfig.DefaultContext,
+				WorkspaceID:          workspaceID,
+				SSHConfigPath:        params.SSHConfigPath,
+				SSHConfigIncludePath: params.SSHConfigIncludePath,
+			},
+			log,
+		)
 		return nil, nil, nil, err
 	}
 
 	return provider, workspace, machine, nil
 }
 
+type createWorkspaceParams struct {
+	workspaceID          string
+	name                 string
+	desiredMachine       string
+	providerUserOptions  []string
+	sshConfigPath        string
+	sshConfigIncludePath string
+	source               *providerpkg.WorkspaceSource
+	isLocalPath          bool
+	uid                  string
+}
+
 func createWorkspace(
 	ctx context.Context,
 	devPodConfig *config.Config,
-	workspaceID,
-	name,
-	desiredMachine string,
-	providerUserOptions []string,
-	sshConfigPath string,
-	source *providerpkg.WorkspaceSource,
-	isLocalPath bool,
-	uid string,
+	params createWorkspaceParams,
 	log log.Logger,
 ) (*providerpkg.ProviderConfig, *providerpkg.Workspace, *providerpkg.Machine, error) {
 	// get default provider
@@ -268,29 +332,53 @@ func createWorkspace(
 	if err != nil {
 		return nil, nil, nil, err
 	} else if provider.State == nil || !provider.State.Initialized {
-		return nil, nil, nil, fmt.Errorf("provider '%s' is not initialized, please make sure to run 'devpod provider use %s' at least once before using this provider", provider.Config.Name, provider.Config.Name)
+		return nil, nil, nil, fmt.Errorf(
+			"provider '%s' is not initialized, please make sure to run 'devpod provider use %s' "+
+				"at least once before using this provider",
+			provider.Config.Name,
+			provider.Config.Name,
+		)
 	}
 
 	// resolve workspace
-	workspace, err := resolveWorkspaceConfig(ctx, provider, devPodConfig, name, workspaceID, source, isLocalPath, sshConfigPath, uid)
+	workspace, err := resolveWorkspaceConfig(
+		ctx,
+		provider,
+		devPodConfig,
+		resolveWorkspaceConfigParams{
+			name:                 params.name,
+			workspaceID:          params.workspaceID,
+			source:               params.source,
+			isLocalPath:          params.isLocalPath,
+			sshConfigPath:        params.sshConfigPath,
+			sshConfigIncludePath: params.sshConfigIncludePath,
+			uid:                  params.uid,
+		},
+	)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
 	// set server
-	if desiredMachine != "" {
+	if params.desiredMachine != "" {
 		if !provider.Config.IsMachineProvider() {
-			return nil, nil, nil, fmt.Errorf("provider %s cannot create servers and cannot be used", provider.Config.Name)
+			return nil, nil, nil, fmt.Errorf(
+				"provider %s cannot create servers and cannot be used",
+				provider.Config.Name,
+			)
 		}
 
 		// check if server exists
-		if !providerpkg.MachineExists(workspace.Context, desiredMachine) {
-			return nil, nil, nil, fmt.Errorf("server %s doesn't exist and cannot be used", desiredMachine)
+		if !providerpkg.MachineExists(workspace.Context, params.desiredMachine) {
+			return nil, nil, nil, fmt.Errorf(
+				"server %s doesn't exist and cannot be used",
+				params.desiredMachine,
+			)
 		}
 
 		// configure server for workspace
 		workspace.Machine = providerpkg.WorkspaceMachineConfig{
-			ID: desiredMachine,
+			ID: params.desiredMachine,
 		}
 	}
 
@@ -314,36 +402,61 @@ func createWorkspace(
 		// only create machine if it does not exist yet
 		if !providerpkg.MachineExists(devPodConfig.DefaultContext, workspace.Machine.ID) {
 			// create machine folder
-			machineConfig, err = createMachine(workspace.Context, workspace.Machine.ID, provider.Config.Name)
+			machineConfig, err = createMachine(
+				workspace.Context,
+				workspace.Machine.ID,
+				provider.Config.Name,
+			)
 			if err != nil {
 				return nil, nil, nil, err
 			}
 
 			// create machine
-			machineClient, err := clientimplementation.NewMachineClient(devPodConfig, provider.Config, machineConfig, log)
+			machineClient, err := clientimplementation.NewMachineClient(
+				devPodConfig,
+				provider.Config,
+				machineConfig,
+				log,
+			)
 			if err != nil {
-				_ = clientimplementation.DeleteMachineFolder(machineConfig.Context, machineConfig.ID)
+				_ = clientimplementation.DeleteMachineFolder(
+					machineConfig.Context,
+					machineConfig.ID,
+				)
 				return nil, nil, nil, err
 			}
 
 			// refresh options
-			err = machineClient.RefreshOptions(ctx, providerUserOptions, false)
+			err = machineClient.RefreshOptions(ctx, params.providerUserOptions, false)
 			if err != nil {
-				_ = clientimplementation.DeleteMachineFolder(machineConfig.Context, machineConfig.ID)
+				_ = clientimplementation.DeleteMachineFolder(
+					machineConfig.Context,
+					machineConfig.ID,
+				)
 				return nil, nil, nil, err
 			}
 
 			// create machine
-			err = machineClient.Create(ctx, client.CreateOptions{})
+			err = machineClient.Create(ctx)
 			if err != nil {
-				_ = clientimplementation.DeleteMachineFolder(machineConfig.Context, machineConfig.ID)
+				_ = clientimplementation.DeleteMachineFolder(
+					machineConfig.Context,
+					machineConfig.ID,
+				)
 				return nil, nil, nil, err
 			}
 		} else {
-			log.Infof("Reuse existing machine '%s' for workspace '%s'", workspace.Machine.ID, workspace.ID)
+			log.Infof(
+				"Reuse existing machine '%s' for workspace '%s'",
+				workspace.Machine.ID,
+				workspace.ID,
+			)
 
 			// load machine config
-			machineConfig, err = providerpkg.LoadMachineConfig(workspace.Context, workspace.Machine.ID)
+			machineConfig, err = providerpkg.LoadMachineConfig(
+				workspace.Context,
+				workspace.Machine.ID,
+			)
 			if err != nil {
 				return nil, nil, nil, fmt.Errorf("load machine config: %w", err)
 			}
@@ -358,7 +471,16 @@ func createWorkspace(
 			return nil, nil, nil, fmt.Errorf("save config: %w", err)
 		}
 
-		err := resolveProInstance(ctx, devPodConfig, provider.Config.Name, workspace, log)
+		err := resolveProInstance(proInstanceParams{
+			ctx:          ctx,
+			devPodConfig: devPodConfig,
+			providerName: provider.Config.Name,
+			workspace:    workspace,
+			stdin:        os.Stdin,
+			stdout:       os.Stdout,
+			stderr:       os.Stderr,
+			log:          log,
+		})
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -376,7 +498,10 @@ func createWorkspace(
 
 		// load machine config
 		if provider.Config.IsMachineProvider() && workspace.Machine.ID != "" {
-			machineConfig, err = providerpkg.LoadMachineConfig(workspace.Context, workspace.Machine.ID)
+			machineConfig, err = providerpkg.LoadMachineConfig(
+				workspace.Context,
+				workspace.Machine.ID,
+			)
 			if err != nil {
 				return nil, nil, nil, fmt.Errorf("load machine config: %w", err)
 			}
@@ -386,51 +511,61 @@ func createWorkspace(
 	return provider.Config, workspace, machineConfig, nil
 }
 
+type resolveWorkspaceConfigParams struct {
+	name                 string
+	workspaceID          string
+	source               *providerpkg.WorkspaceSource
+	isLocalPath          bool
+	sshConfigPath        string
+	sshConfigIncludePath string
+	uid                  string
+}
+
 func resolveWorkspaceConfig(
 	ctx context.Context,
 	defaultProvider *ProviderWithOptions,
 	devPodConfig *config.Config,
-	name,
-	workspaceID string,
-	source *providerpkg.WorkspaceSource,
-	isLocalPath bool,
-	sshConfigPath string,
-	uid string,
+	params resolveWorkspaceConfigParams,
 ) (*providerpkg.Workspace, error) {
 	now := types.Now()
+	uid := params.uid
 	if uid == "" {
-		uid = encoding.CreateNewUID(devPodConfig.DefaultContext, workspaceID)
+		uid = encoding.CreateNewUID(devPodConfig.DefaultContext, params.workspaceID)
 	}
 	workspace := &providerpkg.Workspace{
-		ID:      workspaceID,
+		ID:      params.workspaceID,
 		UID:     uid,
 		Context: devPodConfig.DefaultContext,
 		Provider: providerpkg.WorkspaceProviderConfig{
 			Name: defaultProvider.Config.Name,
 		},
-		CreationTimestamp: now,
-		LastUsedTimestamp: now,
-		SSHConfigPath:     sshConfigPath,
+		CreationTimestamp:    now,
+		LastUsedTimestamp:    now,
+		SSHConfigPath:        params.sshConfigPath,
+		SSHConfigIncludePath: params.sshConfigIncludePath,
 	}
 
 	// outside source set?
-	if source != nil {
-		workspace.Source = *source
+	if params.source != nil {
+		workspace.Source = *params.source
 		return workspace, nil
 	}
 
 	// is local folder?
-	if isLocalPath {
+	if params.isLocalPath {
 		workspace.Source = providerpkg.WorkspaceSource{
-			LocalFolder: name,
+			LocalFolder: params.name,
 		}
 		return workspace, nil
 	}
 
 	// is git?
-	gitRepository, gitPRReference, gitBranch, gitCommit, gitSubdir := git.NormalizeRepository(name)
-	if strings.HasSuffix(name, ".git") || git.PingRepository(gitRepository, git.GetDefaultExtraEnv(false)) {
-		workspace.Picture = getProjectImage(name)
+	gitRepository, gitPRReference, gitBranch, gitCommit, gitSubdir := git.NormalizeRepository(
+		params.name,
+	)
+	if strings.HasSuffix(params.name, ".git") ||
+		git.PingRepository(gitRepository, git.GetDefaultExtraEnv(false)) {
+		workspace.Picture = getProjectImage(params.name)
 		workspace.Source = providerpkg.WorkspaceSource{
 			GitRepository:  gitRepository,
 			GitPRReference: gitPRReference,
@@ -443,16 +578,16 @@ func resolveWorkspaceConfig(
 	}
 
 	// is image?
-	_, err := image.GetImage(ctx, name)
+	_, err := image.GetImage(ctx, params.name)
 	if err == nil {
 		workspace.Source = providerpkg.WorkspaceSource{
-			Image: name,
+			Image: params.name,
 		}
 		return workspace, nil
 	}
 
-	// fall back to git repository
-	workspace.Source = providerpkg.WorkspaceSource{GitRepository: name}
+	// fall back to Git repository
+	workspace.Source = providerpkg.WorkspaceSource{GitRepository: params.name}
 	if gitRepository != "" {
 		workspace.Source.GitRepository = gitRepository
 	}
@@ -488,7 +623,12 @@ func ensureWorkspaceID(args []string, workspaceID string) string {
 	return workspaceID
 }
 
-func findLocalWorkspace(ctx context.Context, devPodConfig *config.Config, args []string, workspaceID string, log log.Logger) *providerpkg.Workspace {
+func findLocalWorkspace(
+	devPodConfig *config.Config,
+	args []string,
+	workspaceID string,
+	log log.Logger,
+) *providerpkg.Workspace {
 	workspaceID = ensureWorkspaceID(args, workspaceID)
 	if workspaceID == "" {
 		return nil
@@ -510,7 +650,14 @@ func findLocalWorkspace(ctx context.Context, devPodConfig *config.Config, args [
 	return nil
 }
 
-func findWorkspace(ctx context.Context, devPodConfig *config.Config, args []string, workspaceID string, owner platform.OwnerFilter, log log.Logger) *providerpkg.Workspace {
+func findWorkspace(
+	ctx context.Context,
+	devPodConfig *config.Config,
+	args []string,
+	workspaceID string,
+	owner platform.OwnerFilter,
+	log log.Logger,
+) *providerpkg.Workspace {
 	workspaceID = ensureWorkspaceID(args, workspaceID)
 	if workspaceID == "" {
 		return nil
@@ -533,7 +680,12 @@ func findWorkspace(ctx context.Context, devPodConfig *config.Config, args []stri
 			workspace.Imported = true
 			err = providerpkg.SaveWorkspaceConfig(workspace)
 			if err != nil {
-				log.Debugf("failed to save workspace config for workspace \"%s\" with provider \"%s\": %v", workspace.ID, workspace.Provider.Name, err)
+				log.Debugf(
+					"failed to save workspace config for workspace \"%s\" with provider \"%s\": %v",
+					workspace.ID,
+					workspace.Provider.Name,
+					err,
+				)
 				return nil
 			}
 		}
@@ -545,19 +697,40 @@ func findWorkspace(ctx context.Context, devPodConfig *config.Config, args []stri
 	return retWorkspace
 }
 
-func selectWorkspace(ctx context.Context, devPodConfig *config.Config, changeLastUsed bool, sshConfigPath string, owner platform.OwnerFilter, log log.Logger) (*providerpkg.ProviderConfig, *providerpkg.Workspace, *providerpkg.Machine, error) {
+type selectWorkspaceParams struct {
+	changeLastUsed       bool
+	sshConfigPath        string
+	sshConfigIncludePath string
+	owner                platform.OwnerFilter
+	localOnly            bool
+}
+
+func selectWorkspace(
+	ctx context.Context,
+	devPodConfig *config.Config,
+	params selectWorkspaceParams,
+	log log.Logger,
+) (*providerpkg.ProviderConfig, *providerpkg.Workspace, *providerpkg.Machine, error) {
 	if !terminal.IsTerminalIn {
 		return nil, nil, nil, errProvideWorkspaceArg
 	}
 
-	workspaces, err := List(ctx, devPodConfig, false, owner, log)
+	var (
+		workspaces []*providerpkg.Workspace
+		err        error
+	)
+	if params.localOnly {
+		workspaces, err = ListLocalWorkspaces(devPodConfig.DefaultContext, false, log)
+	} else {
+		workspaces, err = List(ctx, devPodConfig, false, params.owner, log)
+	}
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("list workspaces: %w", err)
 	}
 
 	// sort by last used
 	sort.SliceStable(workspaces, func(i, j int) bool {
-		return workspaces[i].LastUsedTimestamp.Time.Unix() > workspaces[j].LastUsedTimestamp.Time.Unix()
+		return workspaces[i].LastUsedTimestamp.Unix() > workspaces[j].LastUsedTimestamp.Unix()
 	})
 
 	// prepare form options
@@ -593,17 +766,32 @@ func selectWorkspace(ctx context.Context, devPodConfig *config.Config, changeLas
 	// if selected workspace is pro, save config locally
 	for _, workspace := range workspaces {
 		if workspace.ID == selectedWorkspace.ID && workspace.IsPro() {
-			if workspace.SSHConfigPath == "" && sshConfigPath != "" {
-				workspace.SSHConfigPath = sshConfigPath
+			if workspace.SSHConfigPath == "" && params.sshConfigPath != "" {
+				workspace.SSHConfigPath = params.sshConfigPath
+			}
+			if workspace.SSHConfigIncludePath == "" && params.sshConfigIncludePath != "" {
+				workspace.SSHConfigIncludePath = params.sshConfigIncludePath
 			}
 			workspace.Imported = true
 			if err := providerpkg.SaveWorkspaceConfig(workspace); err != nil {
-				return nil, nil, nil, fmt.Errorf("save workspace config for workspace \"%s\": %w", workspace.ID, err)
+				return nil, nil, nil, fmt.Errorf(
+					"save workspace config for workspace \"%s\": %w",
+					workspace.ID,
+					err,
+				)
 			}
 
-			providerConfig, err := providerpkg.LoadProviderConfig(devPodConfig.DefaultContext, workspace.Provider.Name)
+			providerConfig, err := providerpkg.LoadProviderConfig(
+				devPodConfig.DefaultContext,
+				workspace.Provider.Name,
+			)
 			if err != nil {
-				return nil, nil, nil, fmt.Errorf("load provider config for workspace \"%s\" with provider \"%s\": %w", workspace.ID, workspace.Provider.Name, err)
+				return nil, nil, nil, fmt.Errorf(
+					"load provider config for workspace \"%s\" with provider \"%s\": %w",
+					workspace.ID,
+					workspace.Provider.Name,
+					err,
+				)
 			}
 
 			return providerConfig, workspace, nil, nil
@@ -611,11 +799,19 @@ func selectWorkspace(ctx context.Context, devPodConfig *config.Config, changeLas
 	}
 
 	// load workspace
-	return loadExistingWorkspace(devPodConfig, selectedWorkspace.ID, changeLastUsed, log)
+	return loadExistingWorkspace(devPodConfig, selectedWorkspace.ID, params.changeLastUsed, log)
 }
 
-func loadExistingWorkspace(devPodConfig *config.Config, workspaceID string, changeLastUsed bool, log log.Logger) (*providerpkg.ProviderConfig, *providerpkg.Workspace, *providerpkg.Machine, error) {
-	workspaceConfig, err := providerpkg.LoadWorkspaceConfig(devPodConfig.DefaultContext, workspaceID)
+func loadExistingWorkspace(
+	devPodConfig *config.Config,
+	workspaceID string,
+	changeLastUsed bool,
+	log log.Logger,
+) (*providerpkg.ProviderConfig, *providerpkg.Workspace, *providerpkg.Machine, error) {
+	workspaceConfig, err := providerpkg.LoadWorkspaceConfig(
+		devPodConfig.DefaultContext,
+		workspaceID,
+	)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -637,7 +833,10 @@ func loadExistingWorkspace(devPodConfig *config.Config, workspaceID string, chan
 	// load machine config
 	var machineConfig *providerpkg.Machine
 	if workspaceConfig.Machine.ID != "" {
-		machineConfig, err = providerpkg.LoadMachineConfig(workspaceConfig.Context, workspaceConfig.Machine.ID)
+		machineConfig, err = providerpkg.LoadMachineConfig(
+			workspaceConfig.Context,
+			workspaceConfig.Machine.ID,
+		)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("load machine config: %w", err)
 		}
@@ -647,23 +846,43 @@ func loadExistingWorkspace(devPodConfig *config.Config, workspaceID string, chan
 	return providerWithOptions.Config, workspaceConfig, machineConfig, nil
 }
 
-func resolveProInstance(ctx context.Context, devPodConfig *config.Config, providerName string, workspace *providerpkg.Workspace, log log.Logger) error {
-	provider, err := FindProvider(devPodConfig, providerName, log)
+type proInstanceParams struct {
+	ctx          context.Context
+	devPodConfig *config.Config
+	providerName string
+	workspace    *providerpkg.Workspace
+	stdin        io.Reader
+	stdout       io.Writer
+	stderr       io.Writer
+	log          log.Logger
+}
+
+func resolveProInstance(params proInstanceParams) error {
+	foundProvider, err := FindProvider(params.devPodConfig, params.providerName, params.log)
 	if err != nil {
 		return err
 	}
 
-	workspaceClient, err := getWorkspaceClient(devPodConfig, provider.Config, workspace, nil, log)
+	workspaceClient, err := getWorkspaceClient(
+		params.devPodConfig,
+		foundProvider.Config,
+		params.workspace,
+		nil,
+		params.log,
+	)
 	if err != nil {
 		return err
 	}
 
-	switch c := workspaceClient.(type) {
-	case client.ProxyClient:
-		return c.Create(ctx, os.Stdin, os.Stdout, os.Stderr)
-	case client.DaemonClient:
-		return c.Create(ctx, os.Stdin, os.Stdout, os.Stderr)
-	default:
-		return fmt.Errorf("client does not support remote workspaces")
+	if c, ok := workspaceClient.(RemoteCreator); ok {
+		return c.Create(params.ctx, params.stdin, params.stdout, params.stderr)
 	}
+
+	// This should never happen - indicates a programming error where a proxy/daemon provider
+	// client does not implement the RemoteCreator interface
+	return fmt.Errorf(
+		"internal error: client %T for provider %q does not implement RemoteCreator interface",
+		workspaceClient,
+		params.providerName,
+	)
 }

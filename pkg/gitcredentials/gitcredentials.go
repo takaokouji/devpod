@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/loft-sh/devpod/pkg/command"
-	"github.com/loft-sh/devpod/pkg/file"
-	"github.com/loft-sh/devpod/pkg/git"
-	"github.com/loft-sh/log/scanner"
-	"github.com/pkg/errors"
+	"github.com/skevetter/devpod/pkg/command"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/file"
+	"github.com/skevetter/devpod/pkg/git"
+	"github.com/skevetter/log/scanner"
 )
 
 type GitCredentials struct {
@@ -53,9 +53,9 @@ func ConfigureHelper(binaryPath, userName string, port int) error {
         %s
 `, helper)
 
-		err = os.WriteFile(gitConfigPath, []byte(content), 0600)
+		err = os.WriteFile(gitConfigPath, []byte(content), 0o600)
 		if err != nil {
-			return errors.Wrap(err, "write git config")
+			return fmt.Errorf("write git config: %w", err)
 		}
 
 		err = file.Chown(userName, gitConfigPath)
@@ -83,9 +83,9 @@ func RemoveHelperFromPath(gitConfigPath string) error {
 	}
 
 	if strings.Contains(string(out), "[credential]") {
-		err = os.WriteFile(gitConfigPath, []byte(removeCredentialHelper(string(out))), 0600)
+		err = os.WriteFile(gitConfigPath, []byte(removeCredentialHelper(string(out))), 0o600)
 		if err != nil {
-			return errors.Wrap(err, "write git config")
+			return fmt.Errorf("write git config: %w", err)
 		}
 	}
 
@@ -94,25 +94,26 @@ func RemoveHelperFromPath(gitConfigPath string) error {
 
 func Parse(raw string) (*GitCredentials, error) {
 	credentials := &GitCredentials{}
-	lines := strings.Split(raw, "\n")
-	for _, line := range lines {
+	lines := strings.SplitSeq(raw, "\n")
+	for line := range lines {
 		line = strings.TrimSpace(line)
 		splitted := strings.Split(line, "=")
 		if len(splitted) == 1 {
 			continue
 		}
 
-		if splitted[0] == "protocol" {
+		switch splitted[0] {
+		case "protocol":
 			credentials.Protocol = strings.Join(splitted[1:], "=")
-		} else if splitted[0] == "host" {
+		case "host":
 			credentials.Host = strings.Join(splitted[1:], "=")
-		} else if splitted[0] == "username" {
+		case "username":
 			credentials.Username = strings.Join(splitted[1:], "=")
-		} else if splitted[0] == "password" {
+		case "password":
 			credentials.Password = strings.Join(splitted[1:], "=")
-		} else if splitted[0] == "url" {
+		case "url":
 			credentials.URL = strings.Join(splitted[1:], "=")
-		} else if splitted[0] == "path" {
+		case "path":
 			credentials.Path = strings.Join(splitted[1:], "=")
 		}
 	}
@@ -156,7 +157,11 @@ func SetUser(userName string, user *GitUser) error {
 
 		out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
 		if err != nil {
-			return fmt.Errorf("set user.name '%s': %w", strings.Join(args, " "), command.WrapCommandError(out, err))
+			return fmt.Errorf(
+				"set user.name '%s': %w",
+				strings.Join(args, " "),
+				command.WrapCommandError(out, err),
+			)
 		}
 	}
 	if user.Email != "" {
@@ -170,13 +175,17 @@ func SetUser(userName string, user *GitUser) error {
 
 		out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
 		if err != nil {
-			return fmt.Errorf("set user.email '%s': %w", strings.Join(args, " "), command.WrapCommandError(out, err))
+			return fmt.Errorf(
+				"set user.email '%s': %w",
+				strings.Join(args, " "),
+				command.WrapCommandError(out, err),
+			)
 		}
 	}
 	return nil
 }
 
-func GetUser(userName string) (*GitUser, error) {
+func GetUser(userName string, workingDir string) (*GitUser, error) {
 	gitUser := &GitUser{}
 
 	scopeArgs := []string{"config"}
@@ -186,15 +195,25 @@ func GetUser(userName string) (*GitUser, error) {
 			return gitUser, fmt.Errorf("get git global dir for %s: %w", userName, err)
 		}
 		scopeArgs = append(scopeArgs, "--file", p)
-	} else {
+	} else if workingDir == "" {
 		scopeArgs = append(scopeArgs, "--global")
 	}
 
+	// #nosec G204 -- fixed argument
+	nameCmd := exec.Command("git", append(scopeArgs, "user.name")...)
+	// #nosec G204 -- fixed argument
+	emailCmd := exec.Command("git", append(scopeArgs, "user.email")...)
+
+	if workingDir != "" {
+		nameCmd.Dir = workingDir
+		emailCmd.Dir = workingDir
+	}
+
 	// we ignore the error here, because if email is empty we don't care
-	name, _ := exec.Command("git", append(scopeArgs[:], "user.name")...).Output()
+	name, _ := nameCmd.Output()
 	gitUser.Name = strings.TrimSpace(string(name))
 
-	email, _ := exec.Command("git", append(scopeArgs[:], "user.email")...).Output()
+	email, _ := emailCmd.Output()
 	gitUser.Email = strings.TrimSpace(string(email))
 
 	return gitUser, nil
@@ -202,7 +221,7 @@ func GetUser(userName string) (*GitUser, error) {
 
 func GetCredentials(requestObj *GitCredentials) (*GitCredentials, error) {
 	// run in git helper mode if we have a port
-	gitHelperPort := os.Getenv("DEVPOD_GIT_HELPER_PORT")
+	gitHelperPort := os.Getenv(config.EnvGitHelperPort)
 	if gitHelperPort != "" {
 		binaryPath, err := os.Executable()
 		if err != nil {
@@ -238,7 +257,7 @@ type GetHttpPathParameters struct {
 }
 
 // GetHTTPPath checks for gits `credential.useHttpPath` setting for a given host+protocol and returns the path component
-// of `GitCredential` if the setting is true
+// of `GitCredential` if the setting is true.
 func GetHTTPPath(ctx context.Context, params GetHttpPathParameters) (string, error) {
 	// No need to look up the HTTP Path if we already have one
 	if params.CurrentPath != "" {
@@ -249,8 +268,9 @@ func GetHTTPPath(ctx context.Context, params GetHttpPathParameters) (string, err
 	// The actual format for the key is `credential.$PROTOCOL://$HOST.useHttpPath`, i.e. `credential.https://github.com.useHttpPath`
 	// We need to ignore the error as git will always exit with 1 if the key doesn't exist
 	configKey := fmt.Sprintf("credential.%s://%s.useHttpPath", params.Protocol, params.Host)
-	out, _ := git.CommandContext(ctx, git.GetDefaultExtraEnv(false), "config", "--get", configKey).Output()
-	if strings.TrimSpace(string(out)) != "true" {
+	out, _ := git.CommandContext(ctx, git.GetDefaultExtraEnv(false), "config", "--get", configKey).
+		Output()
+	if strings.TrimSpace(string(out)) != config.BoolTrue {
 		return "", nil
 	}
 	// We can assume the GitRepository is always HTTP(S) based as otherwise we wouldn't
@@ -264,11 +284,13 @@ func GetHTTPPath(ctx context.Context, params GetHttpPathParameters) (string, err
 }
 
 func SetupGpgGitKey(gitSignKey string) error {
-	gitConfigCmd := exec.Command("git", []string{"config", "--global", "user.signingKey", gitSignKey}...)
+	gitConfigCmd := exec.Command(
+		"git",
+		[]string{"config", "--global", "user.signingKey", gitSignKey}...)
 
 	out, err := gitConfigCmd.Output()
 	if err != nil {
-		return errors.Wrap(err, "git signkey: "+string(out))
+		return fmt.Errorf("git signkey: %s: %w", string(out), err)
 	}
 
 	return nil
@@ -314,7 +336,7 @@ func getGlobalGitConfigPath(userName string) (string, error) {
 	return filepath.Join(home, ".gitconfig"), nil
 }
 
-// GetLocalGitConfigPath resolves the local git config for the specified repository path
+// GetLocalGitConfigPath resolves the local git config for the specified repository path.
 func GetLocalGitConfigPath(repoPath string) string {
 	return filepath.Join(repoPath, ".git", "config")
 }

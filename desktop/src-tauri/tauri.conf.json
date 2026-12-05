@@ -7,20 +7,10 @@
   },
   "bundle": {
     "active": true,
-    "windows": {
-      "certificateThumbprint": null,
-      "digestAlgorithm": "sha256",
-      "timestampUrl": "",
-      "nsis": {
-        "displayLanguageSelector": false,
-        "installMode": "currentUser"
-      },
-      "signCommand": ".\\sign.bat %1"
-    },
     "category": "DeveloperTool",
     "copyright": "",
     "externalBin": [
-      "bin/devpod-cli"
+      "bin/devpod"
     ],
     "resources": [],
     "icon": [
@@ -33,34 +23,7 @@
     "shortDescription": "Spin up dev environments in any infra",
     "longDescription": "Dev-environments-as-code like Terraform but for dev environments. Like Codespaces but open-source, client-only and unopinionated: Works with any IDE and lets you use any cloud, kubernetes or just on localhost docker.",
     "targets": "all",
-    "macOS": {
-      "entitlements": "./entitlements.plist",
-      "exceptionDomain": "",
-      "frameworks": [],
-      "providerShortName": null,
-      "signingIdentity": null,
-      "dmg": {
-        "background": "dmg-background.png",
-        "windowSize": {
-          "width": 660,
-          "height": 400
-        },
-        "appPosition": {
-          "x": 180,
-          "y": 160
-        },
-        "applicationFolderPosition": {
-          "x": 480,
-          "y": 160
-        }
-      }
-    },
-    "linux": {
-      "deb": {
-        "depends": []
-      }
-    },
-    "createUpdaterArtifacts": "v1Compatible"
+    "createUpdaterArtifacts": true
   },
   "productName": "DevPod",
   "mainBinaryName": "DevPod Desktop",
@@ -68,13 +31,12 @@
   "identifier": "sh.loft.devpod",
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY1NDg1NDE4MzA1NDI3QjcKUldTM0oxUXdHRlJJOVhyNUtFc2xkNFZyTmE2R2w0dTRXTFF6OUVMSW03ekphejlPM3U1M2FHUCsK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBGNjRFNEJERTMxODY1Q0QKUldUTlpSamp2ZVJrRDg3QWlWWkNPSm1GRDhZYm1yeTJ3SEZYR0s3OW8rZ1c1QWJCRDF2TjUzc2kK",
       "windows": {
         "installMode": "passive"
       },
       "endpoints": [
-        "https://update-server.devpod.sh/latest",
-        "https://github.com/loft-sh/devpod/releases/latest/download/latest.json"
+        "https://github.com/skevetter/devpod/releases/latest/download/latest.json"
       ]
     }
   },

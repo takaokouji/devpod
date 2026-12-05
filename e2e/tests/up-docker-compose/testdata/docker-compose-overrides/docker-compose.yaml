@@ -1,0 +1,7 @@
+version: '3'
+
+services:
+  app:
+    image: mcr.microsoft.com/devcontainers/go:1
+    volumes:
+      - .:/workspaces:cached

@@ -1,9 +1,9 @@
 package jetbrains
 
 import (
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/ide"
-	"github.com/loft-sh/log"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/ide"
+	"github.com/skevetter/log"
 )
 
 const (
@@ -28,8 +28,18 @@ var PhpStormOptions = ide.Options{
 	},
 }
 
-func NewPhpStorm(userName string, values map[string]config.OptionValue, log log.Logger) *GenericJetBrainsServer {
-	amd64Download, arm64Download := getDownloadURLs(PhpStormOptions, values, PhpStormProductCode, PhpStormDownloadAmd64Template, PhpStormDownloadArm64Template)
+func NewPhpStorm(
+	userName string,
+	values map[string]config.OptionValue,
+	log log.Logger,
+) *GenericJetBrainsServer {
+	amd64Download, arm64Download := getDownloadURLs(
+		PhpStormOptions,
+		values,
+		PhpStormProductCode,
+		PhpStormDownloadAmd64Template,
+		PhpStormDownloadArm64Template,
+	)
 	return newGenericServer(userName, &GenericOptions{
 		ID:            "phpstorm",
 		DisplayName:   "PhpStorm",

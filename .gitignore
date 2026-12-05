@@ -4,9 +4,12 @@
 /e2e/bin
 /devpod
 /devpod.exe
-/devpod-cli
+/devpod
+/dist
 # Unit test targets
 /main
 /profile.out
 /package-lock.json
-/tags
+/tagsvendor/
+node_modules/
+desktop/src-tauri/gen/schemas

@@ -5,8 +5,8 @@ import (
 	"crypto/sha256"
 	"fmt"
 
-	"github.com/denisbrodbeck/machineid"
-	"github.com/loft-sh/devpod/pkg/util"
+	"github.com/skevetter/devpod/pkg/machineid"
+	"github.com/skevetter/devpod/pkg/util"
 )
 
 // GetMachineID retrieves machine ID and encodes it together with users $HOME path and

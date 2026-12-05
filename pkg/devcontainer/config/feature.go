@@ -1,12 +1,17 @@
 package config
 
-import "github.com/loft-sh/devpod/pkg/types"
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/skevetter/devpod/pkg/types"
+)
 
 type FeatureSet struct {
 	ConfigID string
 	Folder   string
 	Config   *FeatureConfig
-	Options  interface{}
+	Options  any
 }
 
 type FeatureConfig struct {
@@ -58,14 +63,32 @@ type FeatureConfig struct {
 	// Array of ID's of Features that should execute before this one. Allows control for feature authors on soft dependencies between different Features.
 	InstallsAfter []string `json:"installsAfter,omitempty"`
 
+	// The optional dependsOn property indicates a set of required, “hard” dependencies for a given Feature. Hard dependencies must be satisfied before this Feature is installed.
+	DependsOn DependsOnField `json:"dependsOn,omitempty"`
+
 	// Container environment variables.
 	ContainerEnv map[string]string `json:"containerEnv,omitempty"`
 
-	// Tool-specific configuration. Each tool should use a JSON object subproperty with a unique name to group its customizations.
-	Customizations map[string]interface{} `json:"customizations,omitempty"`
+	// Lifecycle hooks
+	DevContainerActions `json:",inline"`
 
 	// Origin is the path where the feature was loaded from
 	Origin string `json:"-"`
+}
+
+type DependsOnField map[string]any
+
+func (d *DependsOnField) UnmarshalJSON(data []byte) error {
+	var obj map[string]any
+	if err := json.Unmarshal(data, &obj); err != nil {
+		var arr []string
+		if json.Unmarshal(data, &arr) == nil {
+			return fmt.Errorf("dependsOn must be an object mapping feature IDs to options")
+		}
+		return err
+	}
+	*d = DependsOnField(obj)
+	return nil
 }
 
 type FeatureConfigOption struct {

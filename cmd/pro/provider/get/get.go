@@ -1,11 +1,11 @@
 package get
 
 import (
-	"github.com/loft-sh/devpod/cmd/pro/flags"
+	"github.com/skevetter/devpod/cmd/pro/flags"
 	"github.com/spf13/cobra"
 )
 
-// NewCmd creates a new cobra command
+// NewCmd creates a new cobra command.
 func NewCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 	c := &cobra.Command{
 		Use:    "get",

@@ -1,141 +1,114 @@
 package upgrade
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 
-	versionpkg "github.com/loft-sh/devpod/pkg/version"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
-
-	"github.com/blang/semver"
-	"github.com/rhysd/go-github-selfupdate/selfupdate"
+	"github.com/creativeprojects/go-selfupdate"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/version"
+	"github.com/skevetter/log"
 )
 
-// Version holds the current version tag
-var version string = strings.TrimPrefix(versionpkg.GetVersion(), "v")
-var devVersion string = strings.TrimPrefix(versionpkg.DevVersion, "v")
-
-var githubSlug = "loft-sh/devpod"
-
-func PrintNewerVersionWarning() {
-	if os.Getenv("DEVPOD_SKIP_VERSION_CHECK") != "true" {
-		// Get version of current binary
-		latestVersion := NewerVersionAvailable()
-		if latestVersion != "" {
-			log.GetInstance().Warnf("There is a newer version of devpod: v%s. Run `devpod upgrade` to upgrade to the newest version.\n", latestVersion)
-		}
-	}
-}
-
-var (
-	latestVersion     string
-	errLatestVersion  error
-	latestVersionOnce sync.Once
-)
-
-// CheckForNewerVersion checks if there is a newer version on github and returns the newer version
-func CheckForNewerVersion() (string, error) {
-	latestVersionOnce.Do(func() {
-		latest, found, err := selfupdate.DetectLatest(githubSlug)
-		if err != nil {
-			errLatestVersion = err
-			return
-		}
-
-		v := semver.MustParse(version)
-		if !found || latest.Version.Equals(v) {
-			return
-		}
-
-		latestVersion = latest.Version.String()
-	})
-
-	return latestVersion, errLatestVersion
-}
-
-// NewerVersionAvailable checks if there is a newer version of devpod
-func NewerVersionAvailable() string {
-	if version == devVersion {
-		return ""
-	}
-
-	if version != "" {
-		latestStableVersion, err := CheckForNewerVersion()
-		if latestStableVersion != "" && err == nil { // Check versions only if newest version could be determined without errors
-			semverVersion, err := semver.Parse(version)
-			if err == nil { // Only compare version if version can be parsed
-				semverLatestStableVersion, err := semver.Parse(latestStableVersion)
-				if err == nil { // Only compare version if latestStableVersion can be parsed
-					// If latestStableVersion > version
-					if semverLatestStableVersion.Compare(semverVersion) == 1 {
-						return latestStableVersion
-					}
-				}
-			}
-		}
-	}
-
-	return ""
-}
-
-// Upgrade downloads the latest release from github and replaces devpod if a new version is found
-func Upgrade(flagVersion string, log log.Logger) error {
-	updater, err := selfupdate.NewUpdater(selfupdate.Config{
-		Filters: []string{"devpod"},
-	})
-	if err != nil {
-		return fmt.Errorf("failed to initialize updater: %w", err)
-	}
-	if flagVersion != "" {
-		release, found, err := updater.DetectVersion(githubSlug, flagVersion)
-		if err != nil {
-			return errors.Wrap(err, "find version")
-		} else if !found {
-			return fmt.Errorf("devpod version %s couldn't be found", flagVersion)
-		}
-
-		cmdPath, err := os.Executable()
-		if err != nil {
-			return err
-		}
-
-		log.Infof("Downloading version %s...", flagVersion)
-		err = updater.UpdateTo(release, cmdPath)
-		if err != nil {
-			return err
-		}
-
-		log.Donef("Successfully updated devpod to version %s", flagVersion)
-		return nil
-	}
-
-	newerVersion, err := CheckForNewerVersion()
-	if err != nil {
-		return err
-	}
-	if newerVersion == "" {
-		log.Infof("Current binary is the latest version: %s", version)
-		return nil
-	}
-
-	v := semver.MustParse(version)
-
-	log.Info("Downloading newest version...")
-	latest, err := updater.UpdateSelf(v, githubSlug)
+// Upgrade downloads the latest release from github and replaces devpod if a new version is found.
+// If dryRun is true, it only shows what would be downloaded without actually upgrading.
+func Upgrade(ctx context.Context, targetVersion string, dryRun bool, logger log.Logger) error {
+	release, updater, err := detectRelease(ctx, targetVersion)
 	if err != nil {
 		return err
 	}
 
-	if latest.Version.Equals(v) {
-		// latest version is the same as current version. It means current binary is up to date.
-		log.Infof("Current binary is the latest version: %s", version)
-	} else {
-		log.Donef("Successfully updated to version %s", latest.Version)
-		log.Infof("Release note: \n\n%s", latest.ReleaseNotes)
+	if release.Version() == strings.TrimLeft(version.GetVersion(), "v") {
+		if _, err := fmt.Fprintf(
+			os.Stdout,
+			"devpod version %s is already up-to-date\n",
+			release.Version(),
+		); err != nil {
+			return fmt.Errorf("write output: %w", err)
+		}
+		return nil
 	}
 
+	if dryRun {
+		dryRunOutput := fmt.Sprintf(
+			"asset_name=%s\nversion=%s\nos=%s\narch=%s\nurl=%s\nsize=%d\n",
+			release.AssetName,
+			release.Version(),
+			release.OS,
+			release.Arch,
+			release.AssetURL,
+			release.AssetByteSize,
+		)
+		if _, err := fmt.Fprint(os.Stdout, dryRunOutput); err != nil {
+			return fmt.Errorf("write dry-run output: %w", err)
+		}
+		return nil
+	}
+
+	cmdPath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("get executable path: %w", err)
+	}
+
+	logger.Infof("downloading version %s", release.Version())
+	if err := updater.UpdateTo(ctx, release, cmdPath); err != nil {
+		return fmt.Errorf("update to version %s: %w", release.Version(), err)
+	}
+
+	logger.Donef("updated devpod to version %s", release.Version())
 	return nil
+}
+
+// detectRelease detects which release to use based on targetVersion.
+func detectRelease(
+	ctx context.Context,
+	targetVersion string,
+) (*selfupdate.Release, *selfupdate.Updater, error) {
+	updater, err := selfupdate.NewUpdater(selfupdate.Config{})
+	if err != nil {
+		return nil, nil, fmt.Errorf("initialize updater: %w", err)
+	}
+
+	repo := selfupdate.ParseSlug(config.RepoSlug)
+
+	if targetVersion != "" {
+		release, err := detectSpecificVersion(ctx, updater, repo, targetVersion)
+		return release, updater, err
+	}
+
+	release, err := detectLatestVersion(ctx, updater, repo)
+	return release, updater, err
+}
+
+func detectSpecificVersion(
+	ctx context.Context,
+	updater *selfupdate.Updater,
+	repo selfupdate.RepositorySlug,
+	version string,
+) (*selfupdate.Release, error) {
+	release, found, err := updater.DetectVersion(ctx, repo, version)
+	if err != nil {
+		return nil, fmt.Errorf("detect version %s: %w", version, err)
+	}
+	if !found {
+		return nil, fmt.Errorf("version %s not found", version)
+	}
+	return release, nil
+}
+
+func detectLatestVersion(
+	ctx context.Context,
+	updater *selfupdate.Updater,
+	repo selfupdate.RepositorySlug,
+) (*selfupdate.Release, error) {
+	release, found, err := updater.DetectLatest(ctx, repo)
+	if err != nil {
+		return nil, fmt.Errorf("detect latest version: %w", err)
+	}
+	if !found {
+		return nil, fmt.Errorf("no release found")
+	}
+	return release, nil
 }

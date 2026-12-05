@@ -1,8 +1,10 @@
-import { client as globalClient } from "@/client"
+import { client as globalClient } from "@/client/client"
+import { BINARY_NAME } from "@/client/repo"
 import { DaemonClient } from "@/client/pro/client"
-import { TWorkspaceOwnerFilterState, ToolbarActions, ToolbarTitle } from "@/components"
+import { TWorkspaceOwnerFilterState } from "@/components"
+import { ToolbarActions, ToolbarTitle } from "@/components/Layout/Toolbar"
 import { Annotations, Result } from "@/lib"
-import { Routes } from "@/routes"
+import { Routes } from "@/routes.constants"
 import { Text } from "@chakra-ui/react"
 import { ManagementV1Project } from "@loft-enterprise/client/gen/models/managementV1Project"
 import { useQuery } from "@tanstack/react-query"
@@ -202,7 +204,7 @@ export function ProProvider({ host, children }: { host: string; children: ReactN
   )
 }
 
-const PROJECT_STORAGE_KEY = "devpod_current_project"
+const PROJECT_STORAGE_KEY = `${BINARY_NAME}_current_project`
 
 function getProjectStorageKey(host: string) {
   return `${PROJECT_STORAGE_KEY}_${host}`

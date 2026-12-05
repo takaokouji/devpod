@@ -8,29 +8,39 @@ import (
 	"strings"
 	"time"
 
-	"github.com/loft-sh/devpod/pkg/client"
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/options"
-	"github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/devpod/pkg/types"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
+	"github.com/skevetter/devpod/pkg/client"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/options"
+	"github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/devpod/pkg/types"
+	"github.com/skevetter/log"
 )
 
-func NewMachineClient(devPodConfig *config.Config, provider *provider.ProviderConfig, machine *provider.Machine, log log.Logger) (client.MachineClient, error) {
+func NewMachineClient(
+	devPodConfig *config.Config,
+	provider *provider.ProviderConfig,
+	machine *provider.Machine,
+	log log.Logger,
+) (client.MachineClient, error) {
 	if !provider.IsMachineProvider() {
-		return nil, fmt.Errorf("provider '%s' is not a machine provider. Please use another provider", provider.Name)
+		log.Error("provider is not a machine provider")
+		return nil, fmt.Errorf("Provider is not a machine provider. Use another provider")
 	} else if machine == nil {
-		return nil, fmt.Errorf("machine doesn't exist. Seems like it was deleted without the workspace being deleted")
+		return nil, fmt.Errorf(
+			"Machine does not exist. Perhaps it was deleted without the workspace being deleted",
+		)
 	}
 
-	return &machineClient{
+	mc := &machineClient{
 		devPodConfig: devPodConfig,
 		config:       provider,
 		machine:      machine,
 		log:          log,
-	}, nil
+	}
+	mc.executor = &machineExecutor{client: mc}
+
+	return mc, nil
 }
 
 type machineClient struct {
@@ -38,6 +48,89 @@ type machineClient struct {
 	config       *provider.ProviderConfig
 	machine      *provider.Machine
 	log          log.Logger
+	executor     *machineExecutor
+}
+
+// machineExecutor handles command execution with common patterns.
+type machineExecutor struct {
+	client *machineClient
+}
+
+// execConfig defines how to execute a machine command.
+type execConfig struct {
+	name         string
+	command      types.StrArray
+	stdout       io.Writer
+	stderr       io.Writer
+	extraEnv     map[string]string
+	stdin        io.Reader
+	log          log.Logger
+	withProgress bool
+	startMsg     string
+	doneMsg      string
+}
+
+func (e *machineExecutor) execute(ctx context.Context, cfg execConfig) error {
+	var done chan struct{}
+	if cfg.withProgress {
+		done = scheduleLogMessage("Devpod "+cfg.name+" operation is in progress", e.client.log)
+		defer close(done)
+	}
+
+	if cfg.startMsg != "" {
+		e.client.log.Infof(cfg.startMsg)
+	}
+
+	opts := CommandOptions{
+		Ctx:      ctx,
+		Name:     cfg.name,
+		Command:  cfg.command,
+		Context:  e.client.machine.Context,
+		Machine:  e.client.machine,
+		Options:  e.client.devPodConfig.ProviderOptions(e.client.config.Name),
+		Config:   e.client.config,
+		Stdout:   cfg.stdout,
+		Stderr:   cfg.stderr,
+		ExtraEnv: cfg.extraEnv,
+		Stdin:    cfg.stdin,
+		Log:      cfg.log,
+	}
+
+	if opts.Log == nil {
+		opts.Log = e.client.log
+	}
+
+	err := RunCommandWithBinaries(opts)
+	if err != nil {
+		return err
+	}
+
+	if cfg.doneMsg != "" {
+		e.client.log.Done(cfg.doneMsg)
+	}
+
+	return nil
+}
+
+// lifecycleCommand executes a standard lifecycle operation (create/start/stop).
+func (e *machineExecutor) lifecycleCommand(
+	ctx context.Context,
+	name string,
+	command types.StrArray,
+	verb, pastVerb string,
+) error {
+	writer := e.client.log.Writer(logrus.InfoLevel, false)
+	defer func() { _ = writer.Close() }()
+
+	return e.execute(ctx, execConfig{
+		name:         name,
+		command:      command,
+		stdout:       writer,
+		stderr:       writer,
+		withProgress: true,
+		startMsg:     verb + " machine",
+		doneMsg:      pastVerb + " machine",
+	})
 }
 
 func (s *machineClient) Provider() string {
@@ -52,13 +145,24 @@ func (s *machineClient) MachineConfig() *provider.Machine {
 	return provider.CloneMachine(s.machine)
 }
 
-func (s *machineClient) RefreshOptions(ctx context.Context, userOptionsRaw []string, reconfigure bool) error {
+func (s *machineClient) RefreshOptions(
+	ctx context.Context,
+	userOptionsRaw []string,
+	reconfigure bool,
+) error {
 	userOptions, err := provider.ParseOptions(userOptionsRaw)
 	if err != nil {
-		return errors.Wrap(err, "parse options")
+		return fmt.Errorf("parse options: %w", err)
 	}
 
-	machine, err := options.ResolveAndSaveOptionsMachine(ctx, s.devPodConfig, s.config, s.machine, userOptions, s.log)
+	machine, err := options.ResolveAndSaveOptionsMachine(
+		ctx,
+		s.devPodConfig,
+		s.config,
+		s.machine,
+		userOptions,
+		s.log,
+	)
 	if err != nil {
 		return err
 	}
@@ -72,7 +176,12 @@ func (s *machineClient) AgentPath() string {
 }
 
 func (s *machineClient) AgentLocal() bool {
-	return options.ResolveAgentConfig(s.devPodConfig, s.config, nil, s.machine).Local == "true"
+	return options.ResolveAgentConfig(
+		s.devPodConfig,
+		s.config,
+		nil,
+		s.machine,
+	).Local == config.BoolTrue
 }
 
 func (s *machineClient) AgentURL() string {
@@ -83,143 +192,53 @@ func (s *machineClient) Context() string {
 	return s.machine.Context
 }
 
-func (s *machineClient) Create(ctx context.Context, options client.CreateOptions) error {
-	done := printStillRunningLogMessagePeriodically(s.log)
-	defer close(done)
-
-	writer := s.log.Writer(logrus.InfoLevel, false)
-	defer writer.Close()
-
-	// create a machine
-	s.log.Infof("Create machine '%s' with provider '%s'...", s.machine.ID, s.config.Name)
-	err := RunCommandWithBinaries(
-		ctx,
-		"create",
-		s.config.Exec.Create,
-		s.machine.Context,
-		nil,
-		s.machine,
-		s.devPodConfig.ProviderOptions(s.config.Name),
-		s.config,
-		nil,
-		nil,
-		writer,
-		writer,
-		s.log,
-	)
-	if err != nil {
-		return err
-	}
-
-	s.log.Donef("Successfully created machine '%s' with provider '%s'", s.machine.ID, s.config.Name)
-	return nil
+func (s *machineClient) Create(ctx context.Context) error {
+	return s.executor.lifecycleCommand(ctx, "create", s.config.Exec.Create, "creating", "created")
 }
 
-func (s *machineClient) Start(ctx context.Context, options client.StartOptions) error {
-	done := printStillRunningLogMessagePeriodically(s.log)
-	defer close(done)
-
-	writer := s.log.Writer(logrus.InfoLevel, false)
-	defer writer.Close()
-
-	s.log.Infof("Starting machine '%s'...", s.machine.ID)
-	err := RunCommandWithBinaries(
-		ctx,
-		"start",
-		s.config.Exec.Start,
-		s.machine.Context,
-		nil,
-		s.machine,
-		s.devPodConfig.ProviderOptions(s.config.Name),
-		s.config,
-		nil,
-		nil,
-		writer,
-		writer,
-		s.log,
-	)
-	if err != nil {
-		return err
-	}
-	s.log.Donef("Successfully started '%s'", s.machine.ID)
-
-	return nil
+func (s *machineClient) Start(ctx context.Context) error {
+	return s.executor.lifecycleCommand(ctx, "start", s.config.Exec.Start, "starting", "started")
 }
 
 func (s *machineClient) Stop(ctx context.Context, options client.StopOptions) error {
-	done := printStillRunningLogMessagePeriodically(s.log)
-	defer close(done)
-
-	writer := s.log.Writer(logrus.InfoLevel, false)
-	defer writer.Close()
-
-	s.log.Infof("Stopping machine '%s'...", s.machine.ID)
-	err := RunCommandWithBinaries(
-		ctx,
-		"stop",
-		s.config.Exec.Stop,
-		s.machine.Context,
-		nil,
-		s.machine,
-		s.devPodConfig.ProviderOptions(s.config.Name),
-		s.config,
-		nil,
-		nil,
-		writer,
-		writer,
-		s.log,
-	)
-	if err != nil {
-		return err
-	}
-	s.log.Donef("Successfully stopped '%s'", s.machine.ID)
-
-	return nil
+	return s.executor.lifecycleCommand(ctx, "stop", s.config.Exec.Stop, "stopping", "stopped")
 }
 
 func (s *machineClient) Command(ctx context.Context, commandOptions client.CommandOptions) error {
-	return RunCommandWithBinaries(
-		ctx,
-		"command",
-		s.config.Exec.Command,
-		s.machine.Context,
-		nil,
-		s.machine,
-		s.devPodConfig.ProviderOptions(s.config.Name),
-		s.config,
-		map[string]string{
+	return s.executor.execute(ctx, execConfig{
+		name:    "command",
+		command: s.config.Exec.Command,
+		stdout:  commandOptions.Stdout,
+		stderr:  commandOptions.Stderr,
+		stdin:   commandOptions.Stdin,
+		extraEnv: map[string]string{
 			provider.CommandEnv: commandOptions.Command,
 		},
-		commandOptions.Stdin,
-		commandOptions.Stdout,
-		commandOptions.Stderr,
-		s.log.ErrorStreamOnly(),
-	)
+		log: s.log.ErrorStreamOnly(),
+	})
 }
 
-func (s *machineClient) Status(ctx context.Context, options client.StatusOptions) (client.Status, error) {
+func (s *machineClient) Status(
+	ctx context.Context,
+	options client.StatusOptions,
+) (client.Status, error) {
 	stdout := &bytes.Buffer{}
 	stderr := &bytes.Buffer{}
-	err := RunCommandWithBinaries(
-		ctx,
-		"status",
-		s.config.Exec.Status,
-		s.machine.Context,
-		nil,
-		s.machine,
-		s.devPodConfig.ProviderOptions(s.config.Name),
-		s.config,
-		nil,
-		nil,
-		stdout,
-		stderr,
-		s.log,
-	)
+
+	err := s.executor.execute(ctx, execConfig{
+		name:    "status",
+		command: s.config.Exec.Status,
+		stdout:  stdout,
+		stderr:  io.MultiWriter(stderr, s.log.Writer(logrus.InfoLevel, true)),
+	})
 	if err != nil {
-		return client.StatusNotFound, fmt.Errorf("get status: %s%s", strings.TrimSpace(stdout.String()), strings.TrimSpace(stderr.String()))
+		return client.StatusNotFound, fmt.Errorf(
+			"get status: %s%s",
+			strings.TrimSpace(stdout.String()),
+			strings.TrimSpace(stderr.String()),
+		)
 	}
 
-	// parse status
 	parsedStatus, err := client.ParseStatus(stdout.String())
 	if err != nil {
 		return client.StatusNotFound, err
@@ -228,84 +247,60 @@ func (s *machineClient) Status(ctx context.Context, options client.StatusOptions
 	return parsedStatus, nil
 }
 
+func (s *machineClient) Describe(ctx context.Context) (string, error) {
+	stdout := &bytes.Buffer{}
+	stderr := &bytes.Buffer{}
+
+	err := s.executor.execute(ctx, execConfig{
+		name:    "describe",
+		command: s.config.Exec.Describe,
+		stdout:  stdout,
+		stderr:  io.MultiWriter(stderr, s.log.Writer(logrus.InfoLevel, true)),
+	})
+	if err != nil {
+		return client.DescriptionNotFound, fmt.Errorf(
+			"describe: %s%s",
+			strings.TrimSpace(stdout.String()),
+			strings.TrimSpace(stderr.String()),
+		)
+	}
+
+	return strings.TrimSpace(stdout.String()), nil
+}
+
 func (s *machineClient) Delete(ctx context.Context, options client.DeleteOptions) error {
-	var gracePeriod *time.Duration
 	if options.GracePeriod != "" {
-		duration, err := time.ParseDuration(options.GracePeriod)
-		if err == nil {
-			gracePeriod = &duration
+		if duration, err := time.ParseDuration(options.GracePeriod); err == nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, duration)
+			defer cancel()
 		}
 	}
-
-	// kill the command after the grace period
-	if gracePeriod != nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, *gracePeriod)
-		defer cancel()
-	}
-
-	done := printStillRunningLogMessagePeriodically(s.log)
-	defer close(done)
 
 	writer := s.log.Writer(logrus.InfoLevel, false)
-	defer writer.Close()
+	defer func() { _ = writer.Close() }()
 
-	s.log.Infof("Deleting '%s' machine '%s'...", s.config.Name, s.machine.ID)
-	err := RunCommandWithBinaries(
-		ctx,
-		"delete",
-		s.config.Exec.Delete,
-		s.machine.Context,
-		nil,
-		s.machine,
-		s.devPodConfig.ProviderOptions(s.config.Name),
-		s.config,
-		nil,
-		nil,
-		writer,
-		writer,
-		s.log,
-	)
-	if err != nil {
-		if !options.Force {
-			return err
-		}
+	err := s.executor.execute(ctx, execConfig{
+		name:         "delete",
+		command:      s.config.Exec.Delete,
+		stdout:       writer,
+		stderr:       writer,
+		withProgress: true,
+		startMsg:     "deleting machine",
+		doneMsg:      "deleted machine",
+	})
 
-		s.log.Errorf("Error deleting machine '%s': %v", s.machine.ID, err)
-	}
-	s.log.Donef("Successfully deleted machine '%s'", s.machine.ID)
-
-	// delete machine folder
-	err = DeleteMachineFolder(s.machine.Context, s.machine.ID)
-	if err != nil {
+	if err != nil && !options.Force {
 		return err
 	}
-
-	return nil
-}
-
-func runCommand(ctx context.Context, name string, command types.StrArray, environ []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, log log.Logger) (err error) {
-	if len(command) == 0 {
-		return nil
+	if err != nil {
+		s.log.Errorf("failed to delete machine: machineId=%s, err=%v", s.machine.ID, err)
 	}
 
-	// log
-	log.Debugf("Run %s provider command: %s", name, strings.Join(command, " "))
-
-	// set debug level
-	if log.GetLevel() == logrus.DebugLevel {
-		environ = append(environ, DevPodDebug+"=true")
-	}
-
-	// run the command
-	return RunCommand(ctx, command, environ, stdin, stdout, stderr)
+	return DeleteMachineFolder(s.machine.Context, s.machine.ID)
 }
 
-func printStillRunningLogMessagePeriodically(log log.Logger) chan struct{} {
-	return printLogMessagePeriodically("Please hang on, DevPod is still running, this might take a while...", log)
-}
-
-func printLogMessagePeriodically(message string, log log.Logger) chan struct{} {
+func scheduleLogMessage(msg string, log log.Logger) chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		for {
@@ -313,7 +308,7 @@ func printLogMessagePeriodically(message string, log log.Logger) chan struct{} {
 			case <-done:
 				return
 			case <-time.After(time.Second * 5):
-				log.Info(message)
+				log.Info(msg)
 			}
 		}
 	}()

@@ -10,10 +10,9 @@ import {
 } from "@chakra-ui/react"
 import { useCallback, useMemo, useRef, useState } from "react"
 import { useNavigate } from "react-router-dom"
-import { Routes } from "../../routes"
-import { TProviderID } from "../../types"
-import { SetupProviderSteps } from "../Providers"
-import { TCloneProviderInfo } from "./AddProvider"
+import { Routes } from "@/routes.constants"
+import { TProviderID } from "@/types"
+import { SetupProviderSteps, TCloneProviderInfo } from "./AddProvider"
 
 export function useSetupProviderModal() {
   const navigate = useNavigate()
@@ -41,29 +40,24 @@ export function useSetupProviderModal() {
         return
       }
 
-      if (suggestedProvider) {
-        setSuggestedProvider(suggestedProvider)
-      }
-
-      if (cloneProviderInfo) {
-        setCloneProviderInfo(cloneProviderInfo)
-      }
-
+      // reset state to prevent stale values from previous modal usage
+      setSuggestedProvider(suggestedProvider)
+      setCloneProviderInfo(cloneProviderInfo)
+      setWasDismissed(false)
+      setCurrentProviderID(null)
       setIsStrict(isStrict)
       onOpen()
     },
     [isOpen, onOpen]
   )
 
-  const handleCloseClicked = useCallback(() => {
+  const handleClose = useCallback(() => {
+    onClose()
+    setWasDismissed(true)
     if (isStrict) {
       navigate(Routes.WORKSPACES)
-
-      return
     }
-
-    setWasDismissed(true)
-  }, [isStrict, navigate])
+  }, [isStrict, navigate, onClose])
 
   const title = useMemo(() => {
     if (currentProviderID !== null) {
@@ -80,7 +74,7 @@ export function useSetupProviderModal() {
   const modal = useMemo(
     () => (
       <Modal
-        onClose={onClose}
+        onClose={handleClose}
         isOpen={isOpen}
         isCentered
         size="6xl"
@@ -89,7 +83,7 @@ export function useSetupProviderModal() {
         <ModalOverlay />
         <ModalContent position="relative" overflow="hidden">
           <ModalHeader>{title}</ModalHeader>
-          <ModalCloseButton onClick={handleCloseClicked} />
+          <ModalCloseButton />
           <ModalBody overflowX="hidden" overflowY="auto" paddingBottom="0" ref={containerRef}>
             <VStack align="start" spacing="8">
               <SetupProviderSteps
@@ -105,7 +99,7 @@ export function useSetupProviderModal() {
         </ModalContent>
       </Modal>
     ),
-    [onClose, isOpen, title, handleCloseClicked, suggestedProvider, cloneProviderInfo]
+    [handleClose, isOpen, onClose, title, suggestedProvider, cloneProviderInfo]
   )
 
   return { modal, show, isOpen, wasDismissed }

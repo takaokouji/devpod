@@ -2,10 +2,10 @@ package helper
 
 import (
 	"context"
+	"fmt"
 	"os"
 
-	command2 "github.com/loft-sh/devpod/pkg/command"
-	"github.com/pkg/errors"
+	command2 "github.com/skevetter/devpod/pkg/command"
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
 )
@@ -16,14 +16,14 @@ type SSHClient struct {
 	User    string
 }
 
-// NewSSHClientCmd creates a new ssh command
+// NewSSHClientCmd creates a new ssh command.
 func NewSSHClientCmd() *cobra.Command {
 	cmd := &SSHClient{}
 	sshCmd := &cobra.Command{
 		Use:   "ssh-client",
 		Short: "Starts a new ssh client session",
-		RunE: func(_ *cobra.Command, args []string) error {
-			return cmd.Run(context.Background(), args)
+		RunE: func(cobraCmd *cobra.Command, args []string) error {
+			return cmd.Run(cobraCmd.Context(), args)
 		},
 	}
 
@@ -44,13 +44,13 @@ func (cmd *SSHClient) Run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer sshClient.Close()
+	defer func() { _ = sshClient.Close() }()
 
 	sess, err := sshClient.NewSession()
 	if err != nil {
 		return err
 	}
-	defer sess.Close()
+	defer func() { _ = sess.Close() }()
 
 	sess.Stdin = os.Stdin
 	sess.Stdout = os.Stdout
@@ -74,12 +74,12 @@ func (cmd *SSHClient) getConfig() (*ssh.ClientConfig, error) {
 	if cmd.KeyFile != "" {
 		out, err := os.ReadFile(cmd.KeyFile)
 		if err != nil {
-			return nil, errors.Wrap(err, "read private ssh key")
+			return nil, fmt.Errorf("read private ssh key: %w", err)
 		}
 
 		signer, err := ssh.ParsePrivateKey(out)
 		if err != nil {
-			return nil, errors.Wrap(err, "parse private key")
+			return nil, fmt.Errorf("parse private key: %w", err)
 		}
 
 		clientConfig.Auth = append(clientConfig.Auth, ssh.PublicKeys(signer))

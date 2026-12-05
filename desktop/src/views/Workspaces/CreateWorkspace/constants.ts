@@ -11,7 +11,7 @@ import {
   RubySvg,
   RustSvg,
   RustSvgDark,
-} from "../../../images"
+} from "@/images"
 
 export const WORKSPACE_EXAMPLES = [
   {
@@ -27,7 +27,7 @@ export const WORKSPACE_EXAMPLES = [
   {
     image: GoSvg,
     imageDark: GoSvgDark,
-    source: "https://github.com/loft-sh/devpod-example-go",
+    source: "https://github.com/microsoft/vscode-remote-try-go",
     name: "Try Go",
   },
   {
@@ -58,7 +58,7 @@ export const COMMUNITY_WORKSPACE_EXAMPLES = [
   {
     image: RubySvg,
     imageDark: RubySvg,
-    source: "https://github.com/loft-sh/devpod-quickstart-ruby",
+    source: "https://github.com/skevetter/devpod-quickstart-ruby",
     name: "Try Ruby",
   },
   {

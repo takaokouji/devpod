@@ -1,11 +1,11 @@
 package ide
 
 import (
-	"github.com/loft-sh/devpod/cmd/flags"
+	"github.com/skevetter/devpod/cmd/flags"
 	"github.com/spf13/cobra"
 )
 
-// NewIDECmd returns a new command
+// NewIDECmd returns a new command.
 func NewIDECmd(flags *flags.GlobalFlags) *cobra.Command {
 	ideCmd := &cobra.Command{
 		Use:   "ide",

@@ -7,15 +7,15 @@ import (
 	"sort"
 	"time"
 
-	"github.com/loft-sh/devpod/cmd/flags"
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/workspace"
-	"github.com/loft-sh/log"
-	"github.com/loft-sh/log/table"
+	"github.com/skevetter/devpod/cmd/flags"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/table"
+	"github.com/skevetter/devpod/pkg/workspace"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-// ListCmd holds the configuration
+// ListCmd holds the configuration.
 type ListCmd struct {
 	*flags.GlobalFlags
 
@@ -23,7 +23,7 @@ type ListCmd struct {
 	SkipPro bool
 }
 
-// NewListCmd creates a new destroy command
+// NewListCmd creates a new destroy command.
 func NewListCmd(flags *flags.GlobalFlags) *cobra.Command {
 	cmd := &ListCmd{
 		GlobalFlags: flags,
@@ -33,21 +33,18 @@ func NewListCmd(flags *flags.GlobalFlags) *cobra.Command {
 		Aliases: []string{"ls"},
 		Short:   "Lists existing workspaces",
 		Args:    cobra.NoArgs,
-		RunE: func(_ *cobra.Command, args []string) error {
-			if len(args) > 0 {
-				return fmt.Errorf("no arguments are allowed for this command")
-			}
-
-			return cmd.Run(context.Background())
+		RunE: func(cobraCmd *cobra.Command, _ []string) error {
+			return cmd.Run(cobraCmd.Context())
 		},
 	}
 
-	listCmd.Flags().StringVar(&cmd.Output, "output", "plain", "The output format to use. Can be json or plain")
+	listCmd.Flags().
+		StringVar(&cmd.Output, "output", "plain", "The output format to use. Can be json or plain")
 	listCmd.Flags().BoolVar(&cmd.SkipPro, "skip-pro", false, "Don't list pro workspaces")
 	return listCmd
 }
 
-// Run runs the command logic
+// Run runs the command logic.
 func (cmd *ListCmd) Run(ctx context.Context) error {
 	devPodConfig, err := config.LoadConfig(cmd.Context, cmd.Provider)
 	if err != nil {
@@ -59,19 +56,20 @@ func (cmd *ListCmd) Run(ctx context.Context) error {
 		return err
 	}
 
-	if cmd.Output == "json" {
+	switch cmd.Output {
+	case "json":
 		sort.SliceStable(workspaces, func(i, j int) bool {
-			return workspaces[i].LastUsedTimestamp.Time.Unix() > workspaces[j].LastUsedTimestamp.Time.Unix()
+			return workspaces[i].LastUsedTimestamp.Unix() > workspaces[j].LastUsedTimestamp.Unix()
 		})
 		out, err := json.Marshal(workspaces)
 		if err != nil {
 			return err
 		}
 		fmt.Print(string(out))
-	} else if cmd.Output == "plain" {
+	case "plain":
 		tableEntries := [][]string{}
 		sort.SliceStable(workspaces, func(i, j int) bool {
-			return workspaces[i].LastUsedTimestamp.Time.Unix() > workspaces[j].LastUsedTimestamp.Time.Unix()
+			return workspaces[i].LastUsedTimestamp.Unix() > workspaces[j].LastUsedTimestamp.Unix()
 		})
 		for _, entry := range workspaces {
 			name := entry.ID
@@ -90,7 +88,7 @@ func (cmd *ListCmd) Run(ctx context.Context) error {
 			})
 		}
 
-		table.PrintTable(log.Default, []string{
+		table.Print([]string{
 			"Name",
 			"Source",
 			"Machine",
@@ -100,8 +98,11 @@ func (cmd *ListCmd) Run(ctx context.Context) error {
 			"Age",
 			"Pro",
 		}, tableEntries)
-	} else {
-		return fmt.Errorf("unexpected output format, choose either json or plain. Got %s", cmd.Output)
+	default:
+		return fmt.Errorf(
+			"unexpected output format, choose either json or plain. Got %s",
+			cmd.Output,
+		)
 	}
 
 	return nil

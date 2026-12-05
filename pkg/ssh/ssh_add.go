@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/loft-sh/devpod/pkg/command"
-	devsshagent "github.com/loft-sh/devpod/pkg/ssh/agent"
-	"github.com/loft-sh/devpod/pkg/util"
-	"github.com/loft-sh/log"
+	"github.com/skevetter/devpod/pkg/command"
+	devsshagent "github.com/skevetter/devpod/pkg/ssh/agent"
+	"github.com/skevetter/devpod/pkg/util"
+	"github.com/skevetter/log"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -29,11 +29,15 @@ func AddPrivateKeysToAgent(ctx context.Context, log log.Logger) error {
 
 	for _, privateKey := range privateKeys {
 		timeoutCtx, cancel := context.WithTimeout(ctx, time.Second*2)
-		log.Debugf("Run ssh-add %s", privateKey)
+		log.Debugf("running ssh-add: privateKeyPath=%s", privateKey)
 		out, err := exec.CommandContext(timeoutCtx, "ssh-add", privateKey).CombinedOutput()
 		cancel()
 		if err != nil {
-			log.Debugf("Error adding key %s to agent: %v", privateKey, command.WrapCommandError(out, err))
+			log.Debugf(
+				"Error adding key %s to agent: %v",
+				privateKey,
+				command.WrapCommandError(out, err),
+			)
 		}
 	}
 

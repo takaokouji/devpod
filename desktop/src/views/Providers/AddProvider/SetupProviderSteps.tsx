@@ -1,6 +1,6 @@
 import { Box, Container, VStack } from "@chakra-ui/react"
 import { RefObject, useCallback, useEffect, useRef } from "react"
-import { TProviderID } from "../../../types"
+import { TProviderID } from "@/types"
 import { SetupClonedProvider } from "./SetupClonedProvider"
 import { ConfigureProviderOptionsForm } from "./ConfigureProviderOptionsForm"
 import { SetupProviderSourceForm } from "./SetupProviderSourceForm"
@@ -51,13 +51,12 @@ export function SetupProviderSteps({
   const scrollToElement = useCallback((el: HTMLElement | null) => {
     if (!openLockRef.current) {
       openLockRef.current = true
-      setTimeout(
-        () =>
-          el?.scrollIntoView({
-            behavior: "smooth",
-            block: "start",
-            inline: "nearest",
-          })
+      setTimeout(() =>
+        el?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+          inline: "nearest",
+        })
       )
     }
   }, [])
@@ -95,6 +94,8 @@ export function SetupProviderSteps({
                 isModal={isModal}
                 addProvider={true}
                 providerID={state.providerID}
+                name={state.providerID}
+                suggestedOptions={state.suggestedOptions}
                 isDefault={true}
                 reuseMachine={true}
                 containerRef={containerRef}

@@ -1,7 +1,7 @@
 import { BottomActionBar, BottomActionBarError, Form, useStreamingTerminal } from "@/components"
 import { useProInstanceManager, useProInstances, useProviders } from "@/contexts"
 import { canHealthCheck, exists, useFormErrors } from "@/lib"
-import { Routes } from "@/routes"
+import { Routes } from "@/routes.constants"
 import {
   Box,
   Button,
@@ -29,7 +29,8 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { SubmitHandler, useForm } from "react-hook-form"
 import { useNavigate } from "react-router"
-import { ConfigureProviderOptionsForm, useSetupProvider } from "@/views/Providers"
+import { ConfigureProviderOptionsForm } from "@/views/Providers/AddProvider/ConfigureProviderOptionsForm"
+import { useSetupProvider } from "@/views/Providers"
 import { To } from "react-router-dom"
 
 type TFormValues = {

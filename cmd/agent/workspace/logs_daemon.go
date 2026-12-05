@@ -2,25 +2,25 @@ package workspace
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 
-	"github.com/loft-sh/devpod/cmd/flags"
-	"github.com/loft-sh/devpod/pkg/agent"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
+	"github.com/skevetter/devpod/cmd/flags"
+	"github.com/skevetter/devpod/pkg/agent"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-// LogsDaemonCmd holds the cmd flags
+// LogsDaemonCmd holds the cmd flags.
 type LogsDaemonCmd struct {
 	*flags.GlobalFlags
 
 	ID string
 }
 
-// NewLogsDaemonCmd creates a new command
+// NewLogsDaemonCmd creates a new command.
 func NewLogsDaemonCmd(flags *flags.GlobalFlags) *cobra.Command {
 	cmd := &LogsDaemonCmd{
 		GlobalFlags: flags,
@@ -29,8 +29,8 @@ func NewLogsDaemonCmd(flags *flags.GlobalFlags) *cobra.Command {
 		Use:   "logs-daemon",
 		Short: "Returns the daemon logs",
 		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return cmd.Run(context.Background())
+		RunE: func(cobraCmd *cobra.Command, _ []string) error {
+			return cmd.Run(cobraCmd.Context())
 		},
 	}
 	logsDaemonCmd.Flags().StringVar(&cmd.ID, "id", "", "The workspace id")
@@ -40,7 +40,12 @@ func NewLogsDaemonCmd(flags *flags.GlobalFlags) *cobra.Command {
 
 func (cmd *LogsDaemonCmd) Run(ctx context.Context) error {
 	// get workspace
-	shouldExit, _, err := agent.ReadAgentWorkspaceInfo(cmd.AgentDir, cmd.Context, cmd.ID, log.Default.ErrorStreamOnly())
+	shouldExit, _, err := agent.ReadAgentWorkspaceInfo(
+		cmd.AgentDir,
+		cmd.Context,
+		cmd.ID,
+		log.Default.ErrorStreamOnly(),
+	)
 	if err != nil {
 		return err
 	} else if shouldExit {
@@ -54,9 +59,9 @@ func (cmd *LogsDaemonCmd) Run(ctx context.Context) error {
 
 	f, err := os.Open(filepath.Join(logFolder, "agent-daemon.log"))
 	if err != nil {
-		return errors.Wrap(err, "open agent-daemon.log")
+		return fmt.Errorf("open agent-daemon.log: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	_, err = io.Copy(os.Stdout, f)
 	return err

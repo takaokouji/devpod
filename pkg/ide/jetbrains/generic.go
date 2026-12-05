@@ -6,20 +6,22 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
 
-	"github.com/loft-sh/devpod/pkg/command"
-	"github.com/loft-sh/devpod/pkg/config"
-	copy2 "github.com/loft-sh/devpod/pkg/copy"
-	"github.com/loft-sh/devpod/pkg/extract"
-	devpodhttp "github.com/loft-sh/devpod/pkg/http"
-	"github.com/loft-sh/devpod/pkg/ide"
-	"github.com/loft-sh/devpod/pkg/util"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
-	"github.com/skratchdot/open-golang/open"
+	"github.com/skevetter/devpod/pkg/agent"
+	"github.com/skevetter/devpod/pkg/command"
+	config2 "github.com/skevetter/devpod/pkg/config"
+	copy2 "github.com/skevetter/devpod/pkg/copy"
+	"github.com/skevetter/devpod/pkg/devcontainer/config"
+	"github.com/skevetter/devpod/pkg/extract"
+	devpodhttp "github.com/skevetter/devpod/pkg/http"
+	"github.com/skevetter/devpod/pkg/ide"
+	devpodopen "github.com/skevetter/devpod/pkg/open"
+	"github.com/skevetter/devpod/pkg/util"
+	"github.com/skevetter/log"
 )
 
 const (
@@ -32,7 +34,13 @@ func getLatestDownloadURL(code string, platform string) string {
 	return fmt.Sprintf("https://download.jetbrains.com/product?code=%s&platform=%s", code, platform)
 }
 
-func getDownloadURLs(options ide.Options, values map[string]config.OptionValue, productCode string, templateAmd64 string, templateArm64 string) (string, string) {
+func getDownloadURLs(
+	options ide.Options,
+	values map[string]config2.OptionValue,
+	productCode string,
+	templateAmd64 string,
+	templateArm64 string,
+) (string, string) {
 	version := options.GetValue(values, VersionOption)
 	var amd64Download, arm64Download string
 	if version == "latest" {
@@ -60,7 +68,11 @@ type GenericOptions struct {
 	DownloadArm64 string
 }
 
-func newGenericServer(userName string, options *GenericOptions, log log.Logger) *GenericJetBrainsServer {
+func newGenericServer(
+	userName string,
+	options *GenericOptions,
+	log log.Logger,
+) *GenericJetBrainsServer {
 	return &GenericJetBrainsServer{
 		userName: userName,
 		options:  options,
@@ -76,10 +88,21 @@ type GenericJetBrainsServer struct {
 
 func (o *GenericJetBrainsServer) OpenGateway(workspaceFolder, workspaceID string) error {
 	o.log.Infof("Starting %s through JetBrains Gateway...", o.options.DisplayName)
-	err := open.Run(`jetbrains-gateway://connect#idePath=` + url.QueryEscape(o.getDirectory(path.Join("/", "home", o.userName))) + `&projectPath=` + url.QueryEscape(workspaceFolder) + `&host=` + workspaceID + `.devpod&port=22&user=` + url.QueryEscape(o.userName) + `&type=ssh&deploy=false`)
+	err := devpodopen.Run(
+		`jetbrains-gateway://connect#idePath=` + url.QueryEscape(
+			o.getDirectory(path.Join("/", "home", o.userName)),
+		) + `&projectPath=` + url.QueryEscape(
+			workspaceFolder,
+		) + `&host=` + workspaceID + config2.SSHHostSuffix + `&port=22&user=` + url.QueryEscape(
+			o.userName,
+		) + `&type=ssh&deploy=false`,
+	)
 	if err != nil {
 		o.log.Debugf("Error opening jetbrains-gateway: %v", err)
-		o.log.Errorf("Seems like you don't have JetBrains Gateway installed on your computer. Please install JetBrains Gateway via https://www.jetbrains.com/remote-development/gateway/")
+		o.log.Errorf(
+			"Seems like you don't have JetBrains Gateway installed on your computer. " +
+				"Please install JetBrains Gateway via https://www.jetbrains.com/remote-development/gateway/",
+		)
 		return err
 	}
 	return nil
@@ -90,11 +113,11 @@ func (o *GenericJetBrainsServer) GetVolume() string {
 }
 
 func (o *GenericJetBrainsServer) getDownloadFolder() string {
-	return fmt.Sprintf("/var/devpod/%s", o.options.ID)
+	return filepath.Join(agent.ContainerDataDir, o.options.ID)
 }
 
-func (o *GenericJetBrainsServer) Install() error {
-	o.log.Debugf("Setup %s...", o.options.DisplayName)
+func (o *GenericJetBrainsServer) Install(setupInfo *config.Result) error {
+	o.log.Infof("setup backend: displayName=%s, id=%s", o.options.DisplayName, o.options.ID)
 	baseFolder, err := getBaseFolder(o.userName)
 	if err != nil {
 		return err
@@ -103,17 +126,21 @@ func (o *GenericJetBrainsServer) Install() error {
 
 	_, err = os.Stat(targetLocation)
 	if err == nil {
-		o.log.Debugf("Goland already installed skip install")
+		o.log.Infof(
+			"already installed skip install: displayName=%s, id=%s",
+			o.options.DisplayName,
+			o.options.ID,
+		)
 		return nil
 	}
 
-	o.log.Debugf("Download %s archive", o.options.DisplayName)
+	o.log.Infof("downloading archive: displayName=%s, id=%s", o.options.DisplayName, o.options.ID)
 	archivePath, err := o.download(o.getDownloadFolder(), o.log)
 	if err != nil {
 		return err
 	}
 
-	o.log.Infof("Extract %s...", o.options.DisplayName)
+	o.log.Infof("extracting archive: displayName=%s, id=%s", o.options.DisplayName, o.options.ID)
 	err = o.extractArchive(archivePath, targetLocation)
 	if err != nil {
 		return err
@@ -121,9 +148,54 @@ func (o *GenericJetBrainsServer) Install() error {
 
 	err = copy2.ChownR(path.Join(baseFolder, ".cache"), o.userName)
 	if err != nil {
-		return errors.Wrap(err, "chown")
+		return fmt.Errorf("chown: %w", err)
 	}
-	o.log.Infof("Successfully installed %s backend", o.options.DisplayName)
+	o.log.Infof("installed backend: displayName=%s, id=%s", o.options.DisplayName, o.options.ID)
+
+	jetBrainsConfiguration := config.GetJetBrainsConfiguration(setupInfo.MergedConfig)
+	plugins := jetBrainsConfiguration.Plugins
+
+	// do not install plugins if there are no plugins to install
+	if len(plugins) == 0 {
+		return nil
+	}
+
+	o.log.Infof("installing JetBrains plugins: plugins=%v", plugins)
+
+	installPluginsCommand := exec.Command(
+		path.Join(targetLocation, "bin", "remote-dev-server.sh"),
+		append(
+			[]string{"installPlugins", "--give-consent-to-use-third-party-plugins"},
+			plugins...)...,
+	)
+
+	// JetBrains IDE launcher uses HOME and possibly USER environment variables;
+	// we are running with "HOME=/root" and USER unset,
+	// so for the plugins to be installed for the correct user,
+	// environment of the installPluginsCommand needs to be adjusted:
+	installPluginsCommand.Env = append(os.Environ(), "USER="+o.userName, "HOME="+baseFolder)
+
+	// JetBrains IDE launcher uses the user it runs as;
+	// we are running as root,
+	// so for the plugins to be installed for the correct user,
+	// user the installPluginsCommand runs as needs to be adjusted:
+	err = command.ForUser(installPluginsCommand, o.userName)
+	if err != nil {
+		return err
+	}
+
+	out, err := installPluginsCommand.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf(
+			"failed to install JetBrains plugins %v: %w",
+			plugins,
+			command.WrapCommandError(out, err),
+		)
+	}
+
+	o.log.Debugf("remote-dev-server.sh output: %s", out)
+	o.log.Infof("installed JetBrains plugins: plugins=%v", plugins)
+
 	return nil
 }
 
@@ -151,7 +223,7 @@ func (o *GenericJetBrainsServer) extractArchive(fromPath string, toPath string) 
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	return extract.Extract(file, toPath, extract.StripLevels(1))
 }
@@ -170,16 +242,20 @@ func (o *GenericJetBrainsServer) download(targetFolder string, log log.Logger) (
 	targetPath := path.Join(filepath.ToSlash(targetFolder), o.options.ID+".tar.gz")
 
 	// initiate download
-	log.Infof("Download %s from %s", o.options.DisplayName, downloadURL)
-	defer log.Debugf("Successfully downloaded %s", o.options.DisplayName)
+	log.Infof("downloading archive: displayName=%s, id=%s", o.options.DisplayName, o.options.ID)
+	defer log.Infof(
+		"downloaded archive: displayName=%s, id=%s",
+		o.options.DisplayName,
+		o.options.ID,
+	)
 	resp, err := devpodhttp.GetHTTPClient().Get(downloadURL)
 	if err != nil {
-		return "", errors.Wrap(err, "download binary")
+		return "", fmt.Errorf("download binary: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return "", errors.Wrapf(err, "download binary returned status code %d", resp.StatusCode)
+		return "", fmt.Errorf("download binary returned status code %d: %w", resp.StatusCode, err)
 	}
 
 	stat, err := os.Stat(targetPath)
@@ -191,7 +267,7 @@ func (o *GenericJetBrainsServer) download(targetFolder string, log log.Logger) (
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	_, err = io.Copy(file, &ide.ProgressReader{
 		Reader:    resp.Body,
@@ -199,7 +275,7 @@ func (o *GenericJetBrainsServer) download(targetFolder string, log log.Logger) (
 		Log:       log,
 	})
 	if err != nil {
-		return "", errors.Wrap(err, "download file")
+		return "", fmt.Errorf("download file: %w", err)
 	}
 
 	return targetPath, nil

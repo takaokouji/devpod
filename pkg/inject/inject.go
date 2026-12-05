@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/loft-sh/devpod/pkg/command"
-	"github.com/loft-sh/log"
-	perrors "github.com/pkg/errors"
+	"github.com/skevetter/devpod/pkg/command"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/log"
 )
 
 //go:embed inject.sh
@@ -28,35 +28,54 @@ type injectResult struct {
 	err         error
 }
 
-func InjectAndExecute(
-	ctx context.Context,
-	exec ExecFunc,
-	localFile LocalFile,
-	scriptParams *Params,
-	stdin io.Reader,
-	stdout io.Writer,
-	stderr io.Writer,
-	timeout time.Duration,
-	log log.Logger,
-) (bool, error) {
-	scriptRawCode, err := GenerateScript(Script, scriptParams)
+type InjectOptions struct {
+	Ctx          context.Context
+	Exec         ExecFunc
+	LocalFile    LocalFile
+	ScriptParams *Params
+	Stdin        io.Reader
+	Stdout       io.Writer
+	Stderr       io.Writer
+	Timeout      time.Duration
+	Log          log.Logger
+}
+
+func Inject(opts InjectOptions) (bool, error) {
+	if opts.Ctx == nil {
+		return false, fmt.Errorf("context is required")
+	}
+	if opts.Exec == nil {
+		return false, fmt.Errorf("exec function is required")
+	}
+	if opts.Log == nil {
+		return false, fmt.Errorf("log is required")
+	}
+	if opts.ScriptParams == nil {
+		return false, fmt.Errorf("script params is required")
+	}
+
+	if opts.ScriptParams.PreferAgentDownload {
+		url := ""
+		if opts.ScriptParams.DownloadURLs != nil {
+			url = opts.ScriptParams.DownloadURLs.Base
+		}
+		opts.Log.Debugf("prefer downloading agent from URL: url=%s", url)
+	}
+
+	scriptRawCode, err := GenerateScript(Script, opts.ScriptParams)
 	if err != nil {
 		return true, err
 	}
 
-	log.Debugf("execute inject script")
-	if scriptParams.PreferAgentDownload {
-		log.Debugf("download agent from %s", scriptParams.DownloadURLs.Base)
-	}
-
-	defer log.Debugf("done injecting")
+	opts.Log.Debug("execute inject script")
+	defer opts.Log.Debug("done injecting")
 
 	// start script
 	stdinReader, stdinWriter, err := os.Pipe()
 	if err != nil {
 		return true, err
 	}
-	defer stdinWriter.Close()
+	defer func() { _ = stdinWriter.Close() }()
 
 	stdoutReader, stdoutWriter, err := os.Pipe()
 	if err != nil {
@@ -64,27 +83,28 @@ func InjectAndExecute(
 	}
 
 	// delayed stderr
-	delayedStderr := newDelayedWriter(stderr)
+	delayedStderr := newDelayedWriter(opts.Stderr)
 
 	// check if context is done
 	select {
-	case <-ctx.Done():
+	case <-opts.Ctx.Done():
 		return true, context.Canceled
 	default:
 	}
 
 	// create cancel context
-	cancelCtx, cancel := context.WithCancel(ctx)
+	cancelCtx, cancel := context.WithCancel(opts.Ctx)
 	defer cancel()
 
 	// start execution of inject.sh
 	execErrChan := make(chan error, 1)
 	go func() {
-		defer stdoutWriter.Close()
-		defer log.Debugf("done exec")
+		defer func() { _ = stdoutWriter.Close() }()
+		defer opts.Log.Debug("done exec")
 
-		err := exec(cancelCtx, scriptRawCode, stdinReader, stdoutWriter, delayedStderr)
-		if err != nil && !errors.Is(err, context.Canceled) && !strings.Contains(err.Error(), "signal: ") {
+		err := opts.Exec(cancelCtx, scriptRawCode, stdinReader, stdoutWriter, delayedStderr)
+		if err != nil && !errors.Is(err, context.Canceled) &&
+			!strings.Contains(err.Error(), "signal: ") {
 			execErrChan <- command.WrapCommandError(delayedStderr.Buffer(), err)
 		} else {
 			execErrChan <- nil
@@ -94,10 +114,19 @@ func InjectAndExecute(
 	// inject file
 	injectChan := make(chan injectResult, 1)
 	go func() {
-		defer stdinWriter.Close()
-		defer log.Debugf("done inject")
+		defer func() { _ = stdinWriter.Close() }()
+		defer opts.Log.Debug("done inject")
 
-		wasExecuted, err := inject(localFile, stdinWriter, stdin, stdoutReader, stdout, delayedStderr, timeout, log)
+		wasExecuted, err := inject(
+			opts.LocalFile,
+			stdinWriter,
+			opts.Stdin,
+			stdoutReader,
+			opts.Stdout,
+			delayedStderr,
+			opts.Timeout,
+			opts.Log,
+		)
 		injectChan <- injectResult{
 			wasExecuted: wasExecuted,
 			err:         command.WrapCommandError(delayedStderr.Buffer(), err),
@@ -118,13 +147,19 @@ func InjectAndExecute(
 		return result.wasExecuted, result.err
 	} else if err != nil {
 		return result.wasExecuted, err
-	} else if result.wasExecuted || scriptParams.Command == "" {
+	} else if result.wasExecuted || opts.ScriptParams.Command == "" {
 		return result.wasExecuted, nil
 	}
 
-	log.Debugf("Rerun command as binary was injected")
+	opts.Log.Debugf("Rerun command as binary was injected")
 	delayedStderr.Start()
-	return true, exec(ctx, scriptParams.Command, stdin, stdout, delayedStderr)
+	return true, opts.Exec(
+		opts.Ctx,
+		opts.ScriptParams.Command,
+		opts.Stdin,
+		opts.Stdout,
+		delayedStderr,
+	)
 }
 
 func inject(
@@ -162,18 +197,18 @@ func inject(
 	if err != nil {
 		return false, err
 	}
-	log.Debugf("Received line after pong: %v", line)
+	log.Debugf("received line after pong: line=%s", line)
 
 	lineStr := strings.TrimSpace(line)
 	if isInjectingOfBinaryNeeded(lineStr) {
-		log.Debugf("Inject binary")
-		defer log.Debugf("Done injecting binary")
+		log.Debugf("inject binary")
+		defer log.Debugf("done injecting binary")
 
 		fileReader, err := getFileReader(localFile, lineStr)
 		if err != nil {
 			return false, err
 		}
-		defer fileReader.Close()
+		defer func() { _ = fileReader.Close() }()
 		err = injectBinary(fileReader, stdin, stdout)
 		if err != nil {
 			return false, err
@@ -182,7 +217,7 @@ func inject(
 		// start exec with command
 		return false, nil
 	} else if lineStr != "done" {
-		return false, fmt.Errorf("unexpected message during inject: %s", lineStr)
+		return false, fmt.Errorf("unexpected message during inject %s", lineStr)
 	}
 
 	if stdoutOut == nil {
@@ -205,20 +240,20 @@ func isInjectingOfBinaryNeeded(lineStr string) bool {
 }
 
 func getFileReader(localFile LocalFile, lineStr string) (io.ReadCloser, error) {
-	isArm := strings.TrimPrefix(lineStr, "ARM-") == "true"
+	isArm := strings.TrimPrefix(lineStr, "ARM-") == config.BoolTrue
 	return localFile(isArm)
 }
 
 func performMutualHandshake(line string, stdin io.WriteCloser) error {
 	// check for string
 	if strings.TrimSpace(line) != "ping" {
-		return fmt.Errorf("unexpected start line: %v", line)
+		return fmt.Errorf("unexpected start line %v", line)
 	}
 
 	// send our response
 	_, err := stdin.Write([]byte("pong\n"))
 	if err != nil {
-		return perrors.Wrap(err, "write to stdin")
+		return fmt.Errorf("write to stdin: %w", err)
 	}
 
 	// successful handshake
@@ -244,7 +279,7 @@ func injectBinary(
 	if err != nil {
 		return err
 	} else if strings.TrimSpace(line) != "done" {
-		return fmt.Errorf("unexpected line during inject: %s", line)
+		return fmt.Errorf("unexpected line during inject %s", line)
 	}
 	return nil
 }

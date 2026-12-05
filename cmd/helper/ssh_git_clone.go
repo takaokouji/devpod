@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	command2 "github.com/loft-sh/devpod/pkg/command"
+	command2 "github.com/skevetter/devpod/pkg/command"
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
 )
@@ -22,8 +22,8 @@ func NewSSHGitCloneCmd() *cobra.Command {
 	sshCmd := &cobra.Command{
 		Use:   "ssh-git-clone",
 		Short: "Drop-in ssh replacement in GIT_SSH_COMMAND",
-		RunE: func(_ *cobra.Command, args []string) error {
-			return cmd.Run(context.Background(), args)
+		RunE: func(cobraCmd *cobra.Command, args []string) error {
+			return cmd.Run(cobraCmd.Context(), args)
 		},
 	}
 
@@ -35,12 +35,19 @@ func NewSSHGitCloneCmd() *cobra.Command {
 
 func (cmd *SSHGitClone) Run(ctx context.Context, args []string) error {
 	if len(args) < 2 {
-		return fmt.Errorf("expected args in format: {user}@{host} {commands...}, received \"%s\"", strings.Join(args, " "))
+		return fmt.Errorf(
+			"expected args in format: {user}@{host} {commands...}, received \"%s\"",
+			strings.Join(args, " "),
+		)
 	}
 	host := args[0]
 	sshCmdArgs := args[1:]
 	if len(host) == 0 || len(sshCmdArgs) == 0 {
-		return fmt.Errorf("unexpected input: host: %s, args: %s", host, strings.Join(sshCmdArgs, " "))
+		return fmt.Errorf(
+			"unexpected input: host: %s, args: %s",
+			host,
+			strings.Join(sshCmdArgs, " "),
+		)
 	}
 
 	user, addr, err := parseSSHHost(host)
@@ -57,13 +64,13 @@ func (cmd *SSHGitClone) Run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer sshClient.Close()
+	defer func() { _ = sshClient.Close() }()
 
 	sess, err := sshClient.NewSession()
 	if err != nil {
 		return err
 	}
-	defer sess.Close()
+	defer func() { _ = sess.Close() }()
 
 	sess.Stdin = os.Stdin
 	sess.Stdout = os.Stdout

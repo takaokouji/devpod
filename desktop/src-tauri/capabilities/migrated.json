@@ -9,25 +9,37 @@
     "core:default",
     "process:allow-exit",
     "process:allow-restart",
+    "opener:allow-default-urls",
+    {
+      "identifier": "opener:allow-open-path",
+      "allow": [
+        {
+          "path": "$APPDATA"
+        },
+        {
+          "path": "$APPLOG/*"
+        }
+      ]
+    },
+    "opener:allow-open-url",
     "os:default",
-    "shell:allow-open",
     "shell:allow-kill",
     "shell:allow-spawn",
     {
       "identifier": "shell:allow-execute",
       "allow": [
         {
-          "name": "bin/devpod-cli",
+          "name": "bin/devpod",
           "sidecar": true,
           "args": true
         },
         {
-          "name": "bin/devpod-cli",
-          "cmd": "/app/bin/devpod-cli",
+          "name": "bin/devpod",
+          "cmd": "/app/bin/devpod",
           "args": true
         },
         {
-          "name": "run-path-devpod-cli",
+          "name": "run-path-devpod",
           "cmd": "devpod",
           "args": [
             "version"
@@ -39,7 +51,7 @@
       "identifier": "shell:allow-spawn",
       "allow": [
         {
-          "name": "bin/devpod-cli",
+          "name": "bin/devpod",
           "sidecar": true,
           "args": true
         }
@@ -49,7 +61,7 @@
       "identifier": "shell:allow-kill",
       "allow": [
         {
-          "name": "bin/devpod-cli",
+          "name": "bin/devpod",
           "sidecar": true,
           "args": true
         }

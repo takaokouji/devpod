@@ -3,30 +3,32 @@ package cmd
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"path"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/loft-sh/devpod/cmd/completion"
-	"github.com/loft-sh/devpod/cmd/flags"
-	"github.com/loft-sh/devpod/cmd/machine"
-	"github.com/loft-sh/devpod/pkg/agent"
-	client2 "github.com/loft-sh/devpod/pkg/client"
-	"github.com/loft-sh/devpod/pkg/config"
-	daemon "github.com/loft-sh/devpod/pkg/daemon/platform"
-	"github.com/loft-sh/devpod/pkg/gpg"
-	"github.com/loft-sh/devpod/pkg/port"
-	"github.com/loft-sh/devpod/pkg/provider"
-	devssh "github.com/loft-sh/devpod/pkg/ssh"
-	"github.com/loft-sh/devpod/pkg/tunnel"
-	workspace2 "github.com/loft-sh/devpod/pkg/workspace"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
+	"al.essio.dev/pkg/shellescape"
 	"github.com/sirupsen/logrus"
+	"github.com/skevetter/devpod/cmd/completion"
+	"github.com/skevetter/devpod/cmd/flags"
+	"github.com/skevetter/devpod/cmd/machine"
+	"github.com/skevetter/devpod/pkg/agent"
+	client2 "github.com/skevetter/devpod/pkg/client"
+	"github.com/skevetter/devpod/pkg/client/clientimplementation"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/gpg"
+	"github.com/skevetter/devpod/pkg/port"
+	"github.com/skevetter/devpod/pkg/provider"
+	devssh "github.com/skevetter/devpod/pkg/ssh"
+	"github.com/skevetter/devpod/pkg/tunnel"
+	workspace2 "github.com/skevetter/devpod/pkg/workspace"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
 )
@@ -35,7 +37,7 @@ const (
 	DisableSSHKeepAlive time.Duration = 0 * time.Second
 )
 
-// SSHCmd holds the ssh cmd flags
+// SSHCmd holds the ssh cmd flags.
 type SSHCmd struct {
 	*flags.GlobalFlags
 
@@ -51,18 +53,21 @@ type SSHCmd struct {
 	AgentForwarding           bool
 	GPGAgentForwarding        bool
 	GitSSHSignatureForwarding bool
+	GitSSHSigningKey          string
 
 	// ssh keepalive options
 	SSHKeepAliveInterval time.Duration `json:"sshKeepAliveInterval,omitempty"`
 
-	StartServices bool
+	StartServices   bool
+	TermMode        string
+	InstallTerminfo bool
 
 	Command string
 	User    string
 	WorkDir string
 }
 
-// NewSSHCmd creates a new ssh command
+// NewSSHCmd creates a new ssh command.
 func NewSSHCmd(f *flags.GlobalFlags) *cobra.Command {
 	cmd := &SSHCmd{
 		GlobalFlags: f,
@@ -76,13 +81,17 @@ func NewSSHCmd(f *flags.GlobalFlags) *cobra.Command {
 				return err
 			}
 
-			localOnly := false
-			if cmd.Stdio {
-				localOnly = true
-			}
+			localOnly := cmd.Stdio
 
 			ctx := cobraCmd.Context()
-			client, err := workspace2.Get(ctx, devPodConfig, args, true, cmd.Owner, localOnly, log.Default.ErrorStreamOnly())
+			client, err := workspace2.Get(ctx, workspace2.GetOptions{
+				DevPodConfig:   devPodConfig,
+				Args:           args,
+				ChangeLastUsed: true,
+				Owner:          cmd.Owner,
+				LocalOnly:      localOnly,
+				Log:            log.Default.ErrorStreamOnly(),
+			})
 			if err != nil {
 				return err
 			}
@@ -90,38 +99,88 @@ func NewSSHCmd(f *flags.GlobalFlags) *cobra.Command {
 			return cmd.Run(ctx, devPodConfig, client, log.Default.ErrorStreamOnly())
 		},
 		ValidArgsFunction: func(rootCmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-			return completion.GetWorkspaceSuggestions(rootCmd, cmd.Context, cmd.Provider, args, toComplete, cmd.Owner, log.Default)
+			return completion.GetWorkspaceSuggestions(
+				rootCmd,
+				cmd.Context,
+				cmd.Provider,
+				args,
+				toComplete,
+				cmd.Owner,
+				log.Default,
+			)
 		},
 	}
 
-	sshCmd.Flags().StringArrayVarP(&cmd.ForwardPorts, "forward-ports", "L", []string{}, "Specifies that connections to the given TCP port or Unix socket on the local (client) host are to be forwarded to the given host and port, or Unix socket, on the remote side.")
-	sshCmd.Flags().StringArrayVarP(&cmd.ReverseForwardPorts, "reverse-forward-ports", "R", []string{}, "Specifies that connections to the given TCP port or Unix socket on the local (client) host are to be reverse forwarded to the given host and port, or Unix socket, on the remote side.")
-	sshCmd.Flags().StringArrayVarP(&cmd.SendEnvVars, "send-env", "", []string{}, "Specifies which local env variables shall be sent to the container.")
-	sshCmd.Flags().StringArrayVarP(&cmd.SetEnvVars, "set-env", "", []string{}, "Specifies env variables to be set in the container.")
-	sshCmd.Flags().StringVar(&cmd.ForwardPortsTimeout, "forward-ports-timeout", "", "Specifies the timeout after which the command should terminate when the ports are unused.")
-	sshCmd.Flags().StringVar(&cmd.Command, "command", "", "The command to execute within the workspace")
+	sshCmd.Flags().
+		StringArrayVarP(&cmd.ForwardPorts, "forward-ports", "L", []string{},
+			"Specifies that connections to the given TCP port or Unix socket on the local (client) "+
+				"host are to be forwarded to the given host, service name, and port, or Unix socket, on the remote side.")
+	sshCmd.Flags().
+		StringArrayVarP(&cmd.ReverseForwardPorts, "reverse-forward-ports", "R", []string{},
+			"Specifies that connections to the given TCP port or Unix socket on the remote side "+
+				"are to be reverse forwarded to the given local host, service name, and port, or Unix socket.")
+	sshCmd.Flags().
+		StringArrayVarP(&cmd.SendEnvVars, "send-env", "", []string{},
+			"Specifies which local env variables shall be sent to the container.")
+	sshCmd.Flags().
+		StringArrayVarP(&cmd.SetEnvVars, "set-env", "", []string{}, "Specifies env variables to be set in the container.")
+	sshCmd.Flags().
+		StringVar(&cmd.ForwardPortsTimeout, "forward-ports-timeout", "",
+			"Specifies the timeout after which the command should terminate when the ports are unused.")
+	sshCmd.Flags().
+		StringVar(&cmd.Command, "command", "", "The command to execute within the workspace")
 	sshCmd.Flags().StringVar(&cmd.User, "user", "", "The user of the workspace to use")
 	sshCmd.Flags().StringVar(&cmd.WorkDir, "workdir", "", "The working directory in the container")
-	sshCmd.Flags().BoolVar(&cmd.AgentForwarding, "agent-forwarding", true, "If true forward the local ssh keys to the remote machine")
-	sshCmd.Flags().StringVar(&cmd.ReuseSSHAuthSock, "reuse-ssh-auth-sock", "", "If set, the SSH_AUTH_SOCK is expected to already be available in the workspace (under /tmp using the key provided) and the connection reuses this instead of creating a new one")
+	sshCmd.Flags().
+		BoolVar(&cmd.AgentForwarding, "agent-forwarding", true, "If true forward the local ssh keys to the remote machine")
+	sshCmd.Flags().
+		StringVar(&cmd.ReuseSSHAuthSock, "reuse-ssh-auth-sock", "",
+			"If set, the SSH_AUTH_SOCK is expected to already be available in the workspace "+
+				"(under /tmp using the key provided) and the connection reuses this instead of creating a new one")
 	_ = sshCmd.Flags().MarkHidden("reuse-ssh-auth-sock")
-	sshCmd.Flags().BoolVar(&cmd.GPGAgentForwarding, "gpg-agent-forwarding", false, "If true forward the local gpg-agent to the remote machine")
-	sshCmd.Flags().BoolVar(&cmd.Stdio, "stdio", false, "If true will tunnel connection through stdout and stdin")
-	sshCmd.Flags().BoolVar(&cmd.StartServices, "start-services", true, "If false will not start any port-forwarding or git / docker credentials helper")
-	sshCmd.Flags().DurationVar(&cmd.SSHKeepAliveInterval, "ssh-keepalive-interval", 55*time.Second, "How often should keepalive request be made (55s)")
+	sshCmd.Flags().
+		BoolVar(&cmd.GPGAgentForwarding, "gpg-agent-forwarding", false,
+			"If true forward the local gpg-agent to the remote machine")
+	sshCmd.Flags().
+		BoolVar(&cmd.Stdio, "stdio", false, "If true will tunnel connection through stdout and stdin")
+	sshCmd.Flags().
+		BoolVar(&cmd.StartServices, "start-services", true,
+			"If false will not start any port-forwarding or git / docker credentials helper")
+	sshCmd.Flags().
+		DurationVar(&cmd.SSHKeepAliveInterval, "ssh-keepalive-interval", 55*time.Second,
+			"How often should keepalive request be made (55s)")
+	sshCmd.Flags().
+		StringVar(&cmd.GitSSHSigningKey, "git-ssh-signing-key", "",
+			"The SSH signing key to use for git commit signing inside the workspace")
+	sshCmd.Flags().StringVar(
+		&cmd.TermMode,
+		"term-mode",
+		machine.TermModeAuto,
+		"PTY TERM selection mode: auto, strict, fallback",
+	)
+	sshCmd.Flags().BoolVar(
+		&cmd.InstallTerminfo,
+		"install-terminfo",
+		false,
+		"Install local TERM terminfo on remote before PTY",
+	)
 
 	return sshCmd
 }
 
-// Run runs the command logic
+// Run runs the command logic.
 func (cmd *SSHCmd) Run(
 	ctx context.Context,
 	devPodConfig *config.Config,
 	client client2.BaseWorkspaceClient,
-	log log.Logger) error {
+	log log.Logger,
+) error {
 	// add ssh keys to agent
-	if devPodConfig.ContextOption(config.ContextOptionSSHAgentForwarding) == "true" && devPodConfig.ContextOption(config.ContextOptionSSHAddPrivateKeys) == "true" {
-		log.Debug("Adding ssh keys to agent, disable via 'devpod context set-options -o SSH_ADD_PRIVATE_KEYS=false'")
+	if devPodConfig.ContextOption(config.ContextOptionSSHAgentForwarding) == config.BoolTrue &&
+		devPodConfig.ContextOption(config.ContextOptionSSHAddPrivateKeys) == config.BoolTrue {
+		log.Debug(
+			"adding ssh keys to agent, disable via 'devpod context set-options -o SSH_ADD_PRIVATE_KEYS=false'",
+		)
 		err := devssh.AddPrivateKeysToAgent(ctx, log)
 		if err != nil {
 			log.Debugf("Error adding private keys to ssh-agent: %v", err)
@@ -131,7 +190,11 @@ func (cmd *SSHCmd) Run(
 	// get user
 	if cmd.User == "" {
 		var err error
-		cmd.User, err = devssh.GetUser(client.WorkspaceConfig().ID, client.WorkspaceConfig().SSHConfigPath)
+		cmd.User, err = devssh.GetUser(
+			client.WorkspaceConfig().ID,
+			client.WorkspaceConfig().SSHConfigPath,
+			client.WorkspaceConfig().SSHConfigIncludePath,
+		)
 		if err != nil {
 			return err
 		}
@@ -175,8 +238,8 @@ func (cmd *SSHCmd) jumpContainerTailscale(
 	if err != nil {
 		return err
 	}
-	defer toolSSHClient.Close()
-	defer sshClient.Close()
+	defer func() { _ = toolSSHClient.Close() }()
+	defer func() { _ = sshClient.Close() }()
 
 	// Forward ports if specified
 	if len(cmd.ForwardPorts) > 0 {
@@ -190,14 +253,17 @@ func (cmd *SSHCmd) jumpContainerTailscale(
 
 	if cmd.StartServices {
 		go func() {
-			err = startServicesDaemon(ctx,
-				devPodConfig,
-				client,
-				toolSSHClient,
-				cmd.User,
-				log,
-				false,
-				nil,
+			err = clientimplementation.StartServicesDaemon(
+				ctx,
+				clientimplementation.StartServicesDaemonOptions{
+					DevPodConfig: devPodConfig,
+					Client:       client,
+					SSHClient:    toolSSHClient,
+					User:         cmd.User,
+					Log:          log,
+					ForwardPorts: false,
+					ExtraPorts:   nil,
+				},
 			)
 			if err != nil {
 				log.Errorf("Error starting services: %v", err)
@@ -206,8 +272,9 @@ func (cmd *SSHCmd) jumpContainerTailscale(
 	}
 
 	// Handle GPG agent forwarding
-	if cmd.GPGAgentForwarding || devPodConfig.ContextOption(config.ContextOptionGPGAgentForwarding) == "true" {
-		if gpg.IsGpgTunnelRunning(cmd.User, ctx, toolSSHClient, log) {
+	if cmd.GPGAgentForwarding ||
+		devPodConfig.ContextOption(config.ContextOptionGPGAgentForwarding) == config.BoolTrue {
+		if gpg.IsGpgTunnelRunning(ctx, cmd.User, toolSSHClient, log) {
 			log.Debugf("[GPG] exporting already running, skipping")
 		} else if err := cmd.setupGPGAgent(ctx, toolSSHClient, log); err != nil {
 			return err
@@ -227,9 +294,15 @@ func (cmd *SSHCmd) jumpContainerTailscale(
 	return machine.RunSSHSession(
 		ctx,
 		sshClient,
-		cmd.AgentForwarding,
-		cmd.Command,
-		os.Stderr,
+		machine.RunSSHSessionOptions{
+			AgentForwarding: cmd.AgentForwarding,
+			Command:         cmd.Command,
+			SessionOptions: machine.SSHSessionOptions{
+				TermMode:        cmd.TermMode,
+				InstallTerminfo: cmd.InstallTerminfo,
+			},
+			Stderr: os.Stderr,
+		},
 	)
 }
 
@@ -253,52 +326,6 @@ func (cmd *SSHCmd) startProxyTunnel(
 			return cmd.startTunnel(ctx, devPodConfig, containerClient, client, log)
 		},
 	)
-}
-
-func startWait(
-	ctx context.Context,
-	client client2.WorkspaceClient,
-	create bool,
-	log log.Logger,
-) error {
-	startWaiting := time.Now()
-	for {
-		instanceStatus, err := client.Status(ctx, client2.StatusOptions{})
-		if err != nil {
-			return err
-		} else if instanceStatus == client2.StatusBusy {
-			if time.Since(startWaiting) > time.Second*10 {
-				log.Infof("Waiting for workspace to come up...")
-				log.Debugf("Got status %s, expected: Running", instanceStatus)
-				startWaiting = time.Now()
-			}
-
-			time.Sleep(time.Second * 2)
-			continue
-		} else if instanceStatus == client2.StatusStopped {
-			if create {
-				// start environment
-				err = client.Start(ctx, client2.StartOptions{})
-				if err != nil {
-					return errors.Wrap(err, "start workspace")
-				}
-			} else {
-				return fmt.Errorf("DevPod workspace is stopped")
-			}
-		} else if instanceStatus == client2.StatusNotFound {
-			if create {
-				// create environment
-				err = client.Create(ctx, client2.CreateOptions{})
-				if err != nil {
-					return err
-				}
-			} else {
-				return fmt.Errorf("DevPod workspace wasn't found")
-			}
-		}
-
-		return nil
-	}
 }
 
 func (cmd *SSHCmd) retrieveEnVars() (map[string]string, error) {
@@ -334,7 +361,7 @@ func (cmd *SSHCmd) jumpContainer(
 	defer client.Unlock()
 
 	// start the workspace
-	err = startWait(ctx, client, false, log)
+	err = clientimplementation.StartWait(ctx, client, false, log)
 	if err != nil {
 		return err
 	}
@@ -356,15 +383,16 @@ func (cmd *SSHCmd) jumpContainer(
 }
 
 func (cmd *SSHCmd) forwardTimeout(log log.Logger) (time.Duration, error) {
-	timeout := time.Duration(0)
-	if cmd.ForwardPortsTimeout != "" {
-		timeout, err := time.ParseDuration(cmd.ForwardPortsTimeout)
-		if err != nil {
-			return timeout, fmt.Errorf("parse forward ports timeout: %w", err)
-		}
-
-		log.Infof("Using port forwarding timeout of %s", cmd.ForwardPortsTimeout)
+	if cmd.ForwardPortsTimeout == "" {
+		return 0, nil
 	}
+
+	timeout, err := time.ParseDuration(cmd.ForwardPortsTimeout)
+	if err != nil {
+		return 0, fmt.Errorf("parse forward ports timeout: %w", err)
+	}
+
+	log.Infof("Using port forwarding timeout of %s", cmd.ForwardPortsTimeout)
 
 	return timeout, nil
 }
@@ -374,44 +402,11 @@ func (cmd *SSHCmd) reverseForwardPorts(
 	containerClient *ssh.Client,
 	log log.Logger,
 ) error {
-	timeout, err := cmd.forwardTimeout(log)
-	if err != nil {
-		return fmt.Errorf("parse forward ports timeout: %w", err)
-	}
-
-	errChan := make(chan error, len(cmd.ReverseForwardPorts))
-	for _, portMapping := range cmd.ReverseForwardPorts {
-		mapping, err := port.ParsePortSpec(portMapping)
-		if err != nil {
-			return fmt.Errorf("parse port mapping: %w", err)
-		}
-
-		// start the forwarding
-		log.Infof(
-			"Reverse forwarding local %s/%s to remote %s/%s",
-			mapping.Host.Protocol,
-			mapping.Host.Address,
-			mapping.Container.Protocol,
-			mapping.Container.Address,
-		)
-		go func(portMapping string) {
-			err := devssh.ReversePortForward(
-				ctx,
-				containerClient,
-				mapping.Host.Protocol,
-				mapping.Host.Address,
-				mapping.Container.Protocol,
-				mapping.Container.Address,
-				timeout,
-				log,
-			)
-			if !errors.Is(io.EOF, err) {
-				errChan <- fmt.Errorf("error forwarding %s: %w", portMapping, err)
-			}
-		}(portMapping)
-	}
-
-	return <-errChan
+	return cmd.runPortForwards(ctx, containerClient, portForwardConfig{
+		mappings:    cmd.ReverseForwardPorts,
+		logTemplate: "Reverse forwarding remote %s/%s to local %s/%s",
+		forwardFn:   devssh.ReversePortForward,
+	}, log)
 }
 
 func (cmd *SSHCmd) forwardPorts(
@@ -419,28 +414,86 @@ func (cmd *SSHCmd) forwardPorts(
 	containerClient *ssh.Client,
 	log log.Logger,
 ) error {
-	timeout, err := cmd.forwardTimeout(log)
+	return cmd.runPortForwards(ctx, containerClient, portForwardConfig{
+		mappings:    cmd.ForwardPorts,
+		logTemplate: "Forwarding local %s/%s to remote %s/%s",
+		forwardFn:   devssh.PortForward,
+	}, log)
+}
+
+type portForwardFunc func(
+	context.Context,
+	*ssh.Client,
+	string,
+	string,
+	string,
+	string,
+	time.Duration,
+	log.Logger,
+) error
+
+type portForwardConfig struct {
+	mappings    []string
+	logTemplate string
+	forwardFn   portForwardFunc
+}
+
+type parsedPortForward struct {
+	spec    string
+	mapping port.Mapping
+}
+
+func parsePortForwards(mappings []string) ([]parsedPortForward, error) {
+	parsedMappings := make([]parsedPortForward, 0, len(mappings))
+	for _, portMapping := range mappings {
+		mapping, err := port.ParsePortSpec(portMapping)
+		if err != nil {
+			return nil, fmt.Errorf("parse port mapping: %w", err)
+		}
+
+		parsedMappings = append(parsedMappings, parsedPortForward{
+			spec:    portMapping,
+			mapping: mapping,
+		})
+	}
+
+	return parsedMappings, nil
+}
+
+func (cmd *SSHCmd) runPortForwards(
+	ctx context.Context,
+	containerClient *ssh.Client,
+	config portForwardConfig,
+	logger log.Logger,
+) error {
+	timeout, err := cmd.forwardTimeout(logger)
 	if err != nil {
 		return fmt.Errorf("parse forward ports timeout: %w", err)
 	}
 
-	errChan := make(chan error, len(cmd.ForwardPorts))
-	for _, portMapping := range cmd.ForwardPorts {
-		mapping, err := port.ParsePortSpec(portMapping)
-		if err != nil {
-			return fmt.Errorf("parse port mapping: %w", err)
-		}
+	parsedMappings, err := parsePortForwards(config.mappings)
+	if err != nil {
+		return err
+	}
+
+	errChan := make(chan error, len(parsedMappings))
+	var waitGroup sync.WaitGroup
+	for _, parsedMapping := range parsedMappings {
+		portMapping, mapping := parsedMapping.spec, parsedMapping.mapping
 
 		// start the forwarding
-		log.Infof(
-			"Forwarding local %s/%s to remote %s/%s",
+		logger.Infof(
+			config.logTemplate,
 			mapping.Host.Protocol,
 			mapping.Host.Address,
 			mapping.Container.Protocol,
 			mapping.Container.Address,
 		)
-		go func(portMapping string) {
-			err := devssh.PortForward(
+		waitGroup.Add(1)
+		go func(portMapping string, mapping port.Mapping) {
+			defer waitGroup.Done()
+
+			err := config.forwardFn(
 				ctx,
 				containerClient,
 				mapping.Host.Protocol,
@@ -448,18 +501,35 @@ func (cmd *SSHCmd) forwardPorts(
 				mapping.Container.Protocol,
 				mapping.Container.Address,
 				timeout,
-				log,
+				logger,
 			)
-			if !errors.Is(io.EOF, err) {
+			if err != nil && !errors.Is(err, io.EOF) {
 				errChan <- fmt.Errorf("error forwarding %s: %w", portMapping, err)
 			}
-		}(portMapping)
+		}(portMapping, mapping)
 	}
 
-	return <-errChan
+	go func() {
+		waitGroup.Wait()
+		close(errChan)
+	}()
+
+	for err := range errChan {
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
-func (cmd *SSHCmd) startTunnel(ctx context.Context, devPodConfig *config.Config, containerClient *ssh.Client, workspaceClient client2.BaseWorkspaceClient, log log.Logger) error {
+func (cmd *SSHCmd) startTunnel(
+	ctx context.Context,
+	devPodConfig *config.Config,
+	containerClient *ssh.Client,
+	workspaceClient client2.BaseWorkspaceClient,
+	log log.Logger,
+) error {
 	// check if we should forward ports
 	if len(cmd.ForwardPorts) > 0 {
 		return cmd.forwardPorts(ctx, containerClient, log)
@@ -471,21 +541,38 @@ func (cmd *SSHCmd) startTunnel(ctx context.Context, devPodConfig *config.Config,
 	}
 
 	if cmd.StartServices {
-		configureDockerCredentials := devPodConfig.ContextOption(config.ContextOptionSSHInjectDockerCredentials) == "true"
-		configureGitCredentials := devPodConfig.ContextOption(config.ContextOptionSSHInjectGitCredentials) == "true"
-		configureGitSSHSignatureHelper := devPodConfig.ContextOption(config.ContextOptionGitSSHSignatureForwarding) == "true"
+		configureDockerCredentials := devPodConfig.ContextOption(
+			config.ContextOptionSSHInjectDockerCredentials,
+		) == config.BoolTrue
+		configureGitCredentials := devPodConfig.ContextOption(
+			config.ContextOptionSSHInjectGitCredentials,
+		) == config.BoolTrue
+		configureGitSSHSignatureHelper := devPodConfig.ContextOption(
+			config.ContextOptionGitSSHSignatureForwarding,
+		) == config.BoolTrue
 
-		go cmd.startServices(ctx, devPodConfig, containerClient, workspaceClient.WorkspaceConfig(), configureDockerCredentials, configureGitCredentials, configureGitSSHSignatureHelper, log)
+		go cmd.startServices(
+			ctx,
+			devPodConfig,
+			containerClient,
+			workspaceClient.WorkspaceConfig(),
+			configureDockerCredentials,
+			configureGitCredentials,
+			configureGitSSHSignatureHelper,
+			cmd.GitSSHSigningKey,
+			log,
+		)
 	}
 	// start ssh
 	writer := log.ErrorStreamOnly().Writer(logrus.InfoLevel, false)
-	defer writer.Close()
+	defer func() { _ = writer.Close() }()
 
 	// check if we should do gpg agent forwarding
-	if cmd.GPGAgentForwarding || devPodConfig.ContextOption(config.ContextOptionGPGAgentForwarding) == "true" {
+	if cmd.GPGAgentForwarding ||
+		devPodConfig.ContextOption(config.ContextOptionGPGAgentForwarding) == config.BoolTrue {
 		// Check if a forwarding is already enabled and running, in that case
 		// we skip the forwarding and keep using the original one
-		if gpg.IsGpgTunnelRunning(cmd.User, ctx, containerClient, log) {
+		if gpg.IsGpgTunnelRunning(ctx, cmd.User, containerClient, log) {
 			log.Debugf("[GPG] exporting already running, skipping")
 		} else {
 			err := cmd.setupGPGAgent(ctx, containerClient, log)
@@ -495,22 +582,28 @@ func (cmd *SSHCmd) startTunnel(ctx context.Context, devPodConfig *config.Config,
 		}
 	}
 
-	workdir := filepath.Join("/workspaces", workspaceClient.Workspace())
-	if cmd.WorkDir != "" {
-		workdir = cmd.WorkDir
-	}
+	workdir := resolveWorkdir(cmd.WorkDir, workspaceClient, log)
 
 	log.Debugf("Run outer container tunnel")
-	command := fmt.Sprintf("'%s' helper ssh-server --track-activity --stdio --workdir '%s'", agent.ContainerDevPodHelperLocation, workdir)
+	commandArgs := []string{
+		agent.ContainerDevPodHelperLocation,
+		"helper",
+		"ssh-server",
+		"--track-activity",
+		"--stdio",
+		"--workdir",
+		workdir,
+	}
 	if cmd.ReuseSSHAuthSock != "" {
 		log.Debug("Reusing SSH_AUTH_SOCK")
-		command += fmt.Sprintf(" --reuse-ssh-auth-sock=%s", cmd.ReuseSSHAuthSock)
+		commandArgs = append(commandArgs, "--reuse-ssh-auth-sock", cmd.ReuseSSHAuthSock)
 	}
 	if cmd.Debug {
-		command += " --debug"
+		commandArgs = append(commandArgs, "--debug")
 	}
+	command := shellescape.QuoteCommand(commandArgs)
 	if cmd.User != "" && cmd.User != "root" {
-		command = fmt.Sprintf("su -c \"%s\" '%s'", command, cmd.User)
+		command = shellescape.QuoteCommand([]string{"su", "-c", command, cmd.User})
 	}
 
 	envVars, err := cmd.retrieveEnVars()
@@ -520,22 +613,80 @@ func (cmd *SSHCmd) startTunnel(ctx context.Context, devPodConfig *config.Config,
 
 	// Traffic is coming in from the outside, we need to forward it to the container
 	if cmd.Stdio {
-		return devssh.Run(ctx, containerClient, command, os.Stdin, os.Stdout, writer, envVars)
+		return devssh.Run(ctx, devssh.RunOptions{
+			Client:  containerClient,
+			Command: command,
+			Stdin:   os.Stdin,
+			Stdout:  os.Stdout,
+			Stderr:  writer,
+			EnvVars: envVars,
+		})
 	}
 
-	return machine.StartSSHSession(
-		ctx,
-		cmd.User,
-		cmd.Command,
-		cmd.AgentForwarding && devPodConfig.ContextOption(config.ContextOptionSSHAgentForwarding) == "true",
-		func(ctx context.Context, stdin io.Reader, stdout io.Writer, stderr io.Writer) error {
+	return machine.StartSSHSession(ctx, machine.StartSSHSessionOptions{
+		User:    cmd.User,
+		Command: cmd.Command,
+		AgentForwarding: cmd.AgentForwarding &&
+			devPodConfig.ContextOption(config.ContextOptionSSHAgentForwarding) == config.BoolTrue,
+		SessionOptions: machine.SSHSessionOptions{
+			TermMode:        cmd.TermMode,
+			InstallTerminfo: cmd.InstallTerminfo,
+		},
+		Exec: func(ctx context.Context, stdin io.Reader, stdout io.Writer, stderr io.Writer) error {
 			if cmd.SSHKeepAliveInterval != DisableSSHKeepAlive {
 				go startSSHKeepAlive(ctx, containerClient, cmd.SSHKeepAliveInterval, log)
 			}
-			return devssh.Run(ctx, containerClient, command, stdin, stdout, stderr, envVars)
+			return devssh.Run(ctx, devssh.RunOptions{
+				Client:  containerClient,
+				Command: command,
+				Stdin:   stdin,
+				Stdout:  stdout,
+				Stderr:  stderr,
+				EnvVars: envVars,
+			})
 		},
-		writer,
-	)
+		Stderr: writer,
+	})
+}
+
+func resolveWorkdir(
+	workdir string,
+	workspaceClient client2.BaseWorkspaceClient,
+	log log.Logger,
+) string {
+	if workdir != "" {
+		return workdir
+	}
+
+	if workspaceFolder := resolveMergedWorkspaceFolder(
+		workspaceClient,
+		log,
+	); workspaceFolder != "" {
+		return workspaceFolder
+	}
+
+	return path.Join("/workspaces", workspaceClient.Workspace())
+}
+
+func resolveMergedWorkspaceFolder(
+	workspaceClient client2.BaseWorkspaceClient,
+	log log.Logger,
+) string {
+	workspaceConfig := workspaceClient.WorkspaceConfig()
+	if workspaceConfig == nil || workspaceConfig.Context == "" || workspaceConfig.ID == "" {
+		return ""
+	}
+
+	result, err := provider.LoadWorkspaceResult(workspaceConfig.Context, workspaceConfig.ID)
+	if err != nil {
+		log.Debugf("Error loading workspace result for workdir resolution: %v", err)
+		return ""
+	}
+	if result == nil || result.MergedConfig == nil {
+		return ""
+	}
+
+	return result.MergedConfig.WorkspaceFolder
 }
 
 func (cmd *SSHCmd) startServices(
@@ -544,22 +695,26 @@ func (cmd *SSHCmd) startServices(
 	containerClient *ssh.Client,
 	workspace *provider.Workspace,
 	configureDockerCredentials, configureGitCredentials, configureGitSSHSignatureHelper bool,
+	gitSSHSigningKey string,
 	log log.Logger,
 ) {
 	if cmd.User != "" {
 		err := tunnel.RunServices(
 			ctx,
-			devPodConfig,
-			containerClient,
-			cmd.User,
-			false,
-			nil,
-			nil,
-			workspace,
-			configureDockerCredentials,
-			configureGitCredentials,
-			configureGitSSHSignatureHelper,
-			log,
+			tunnel.RunServicesOptions{
+				DevPodConfig:                   devPodConfig,
+				ContainerClient:                containerClient,
+				User:                           cmd.User,
+				ForwardPorts:                   false,
+				ExtraPorts:                     nil,
+				PlatformOptions:                nil,
+				Workspace:                      workspace,
+				ConfigureDockerCredentials:     configureDockerCredentials,
+				ConfigureGitCredentials:        configureGitCredentials,
+				ConfigureGitSSHSignatureHelper: configureGitSSHSignatureHelper,
+				GitSSHSigningKey:               gitSSHSigningKey,
+				Log:                            log,
+			},
 		)
 		if err != nil {
 			log.Debugf("Error running credential server: %v", err)
@@ -568,7 +723,7 @@ func (cmd *SSHCmd) startServices(
 }
 
 // setupGPGAgent will forward a local gpg-agent into the remote container
-// this works by using cmd/agent/workspace/setup_gpg
+// this works by using cmd/agent/workspace/setup_gpg.
 func (cmd *SSHCmd) setupGPGAgent(
 	ctx context.Context,
 	containerClient *ssh.Client,
@@ -593,12 +748,7 @@ func (cmd *SSHCmd) setupGPGAgent(
 	gpgExtraSocketPath := strings.TrimSpace(string(gpgExtraSocketBytes))
 	log.Debugf("[GPG] detected gpg-agent socket path %s", gpgExtraSocketPath)
 
-	gitGpgKey, err := exec.Command("git", []string{"config", "user.signingKey"}...).Output()
-	if err != nil {
-		log.Debugf("[GPG] no git signkey detected, skipping")
-	} else {
-		log.Debugf("[GPG] detected git sign key %s", gitGpgKey)
-	}
+	gitKey := gpgSigningKey(log)
 
 	cmd.ReverseForwardPorts = append(cmd.ReverseForwardPorts, gpgExtraSocketPath)
 
@@ -618,15 +768,14 @@ func (cmd *SSHCmd) setupGPGAgent(
 		forwardAgent = append(forwardAgent, "--debug")
 	}
 
-	if len(gitGpgKey) > 0 {
-		gitKey := strings.TrimSpace(string(gitGpgKey))
+	if gitKey != "" {
 		forwardAgent = append(forwardAgent, "--gitkey")
-		forwardAgent = append(forwardAgent, fmt.Sprintf("'%s'", gitKey))
+		forwardAgent = append(forwardAgent, gitKey)
 	}
 
-	command := strings.Join(forwardAgent, " ")
+	command := shellescape.QuoteCommand(forwardAgent)
 	if cmd.User != "" && cmd.User != "root" {
-		command = fmt.Sprintf("su -c \"%s\" '%s'", command, cmd.User)
+		command = shellescape.QuoteCommand([]string{"su", "-c", command, cmd.User})
 	}
 
 	log.Debugf(
@@ -639,8 +788,13 @@ func (cmd *SSHCmd) setupGPGAgent(
 	}()
 
 	writer := log.ErrorStreamOnly().Writer(logrus.InfoLevel, false)
-	defer writer.Close()
-	err = devssh.Run(ctx, containerClient, command, nil, writer, writer, nil)
+	defer func() { _ = writer.Close() }()
+	err = devssh.Run(ctx, devssh.RunOptions{
+		Client:  containerClient,
+		Command: command,
+		Stdout:  writer,
+		Stderr:  writer,
+	})
 	if err != nil {
 		return fmt.Errorf("run gpg agent setup command: %w", err)
 	}
@@ -648,7 +802,51 @@ func (cmd *SSHCmd) setupGPGAgent(
 	return nil
 }
 
-func startSSHKeepAlive(ctx context.Context, client *ssh.Client, interval time.Duration, log log.Logger) {
+// gpgSigningKey returns the user's GPG signing key from git config,
+// or empty string if no key is configured or the signing format is SSH
+// (SSH signing keys are handled by the separate SSH signature helper).
+func gpgSigningKey(log log.Logger) string {
+	format, err := exec.Command("git", "config", "--get", "gpg.format").Output()
+	formatStr := ""
+	if err == nil {
+		formatStr = strings.TrimSpace(string(format))
+	}
+	if formatStr == "ssh" {
+		log.Debugf(
+			"[GPG] gpg.format is ssh, skipping GPG signing key (handled by SSH signing helper)",
+		)
+		return ""
+	}
+
+	key, err := exec.Command("git", "config", "--get", "user.signingKey").Output()
+	if err != nil {
+		log.Debugf("[GPG] no git signkey detected, skipping")
+		return ""
+	}
+
+	result := strings.TrimSpace(string(key))
+
+	// GPG key IDs are hex fingerprints, not file paths. If the signing key
+	// looks like a file path and the format isn't x509 (which legitimately
+	// uses certificate file paths via gpgsm), it's an SSH key.
+	if (strings.HasPrefix(result, "/") || strings.HasPrefix(result, "~")) && formatStr != "x509" {
+		log.Debugf(
+			"[GPG] signing key %s looks like a file path, skipping (not a GPG key ID)",
+			result,
+		)
+		return ""
+	}
+
+	log.Debugf("[GPG] detected git sign key %s", result)
+	return result
+}
+
+func startSSHKeepAlive(
+	ctx context.Context,
+	client *ssh.Client,
+	interval time.Duration,
+	log log.Logger,
+) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -663,44 +861,4 @@ func startSSHKeepAlive(ctx context.Context, client *ssh.Client, interval time.Du
 			}
 		}
 	}
-}
-
-func startServicesDaemon(ctx context.Context, devPodConfig *config.Config, client client2.DaemonClient, sshClient *ssh.Client, user string, log log.Logger, forwardPorts bool, extraPorts []string) error {
-	workspace, err := daemon.NewLocalClient(client.Provider()).GetWorkspace(ctx, client.WorkspaceConfig().UID)
-	if err != nil {
-		return err
-	}
-
-	configureDockerCredentials := devPodConfig.ContextOption(config.ContextOptionSSHInjectDockerCredentials) == "true"
-	configureGitCredentials := devPodConfig.ContextOption(config.ContextOptionSSHInjectGitCredentials) == "true"
-	configureGitSSHSignatureHelper := devPodConfig.ContextOption(config.ContextOptionGitSSHSignatureForwarding) == "true"
-
-	if workspace != nil && workspace.Status.Instance != nil && workspace.Status.Instance.CredentialForwarding != nil {
-		if workspace.Status.Instance.CredentialForwarding.Docker != nil {
-			configureDockerCredentials = !workspace.Status.Instance.CredentialForwarding.Docker.Disabled
-		}
-		if workspace.Status.Instance.CredentialForwarding.Git != nil {
-			configureGitCredentials = !workspace.Status.Instance.CredentialForwarding.Git.Disabled
-			configureGitSSHSignatureHelper = !workspace.Status.Instance.CredentialForwarding.Git.Disabled
-		}
-	}
-
-	if user != "" {
-		return tunnel.RunServices(
-			ctx,
-			devPodConfig,
-			sshClient,
-			user,
-			forwardPorts,
-			extraPorts,
-			nil,
-			client.WorkspaceConfig(),
-			configureDockerCredentials,
-			configureGitCredentials,
-			configureGitSSHSignatureHelper,
-			log,
-		)
-	}
-
-	return nil
 }

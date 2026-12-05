@@ -5,17 +5,17 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/loft-sh/devpod/cmd/agent"
-	"github.com/loft-sh/devpod/cmd/pro/flags"
-	"github.com/loft-sh/devpod/pkg/client/clientimplementation"
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/log"
 	"github.com/sirupsen/logrus"
+	"github.com/skevetter/devpod/cmd/agent"
+	"github.com/skevetter/devpod/cmd/pro/flags"
+	"github.com/skevetter/devpod/pkg/client/clientimplementation"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-// CheckHealthCmd holds the cmd flags
+// CheckHealthCmd holds the cmd flags.
 type CheckHealthCmd struct {
 	*flags.GlobalFlags
 	Log log.Logger
@@ -23,7 +23,7 @@ type CheckHealthCmd struct {
 	Host string
 }
 
-// NewCheckHealthCmd creates a new command
+// NewCheckHealthCmd creates a new command.
 func NewCheckHealthCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 	cmd := &CheckHealthCmd{
 		GlobalFlags: globalFlags,
@@ -34,7 +34,13 @@ func NewCheckHealthCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 		Short:  "Check platform health",
 		Hidden: true,
 		RunE: func(cobraCmd *cobra.Command, args []string) error {
-			devPodConfig, provider, err := findProProvider(cobraCmd.Context(), cmd.Context, cmd.Provider, cmd.Host, cmd.Log)
+			devPodConfig, provider, err := findProProvider(
+				cobraCmd.Context(),
+				cmd.Context,
+				cmd.Provider,
+				cmd.Host,
+				cmd.Log,
+			)
 			if err != nil {
 				return err
 			}
@@ -60,25 +66,26 @@ func NewCheckHealthCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 	return c
 }
 
-func (cmd *CheckHealthCmd) Run(ctx context.Context, devPodConfig *config.Config, provider *provider.ProviderConfig) error {
+func (cmd *CheckHealthCmd) Run(
+	ctx context.Context,
+	devPodConfig *config.Config,
+	provider *provider.ProviderConfig,
+) error {
 	var buf bytes.Buffer
 	// ignore --debug because we tunnel json through stdio
 	cmd.Log.SetLevel(logrus.InfoLevel)
 
-	err := clientimplementation.RunCommandWithBinaries(
-		ctx,
-		"health",
-		provider.Exec.Proxy.Health,
-		devPodConfig.DefaultContext,
-		nil,
-		nil,
-		devPodConfig.ProviderOptions(provider.Name),
-		provider,
-		nil,
-		nil,
-		&buf,
-		cmd.Log.Writer(logrus.ErrorLevel, true),
-		cmd.Log)
+	err := clientimplementation.RunCommandWithBinaries(clientimplementation.CommandOptions{
+		Ctx:     ctx,
+		Name:    "health",
+		Command: provider.Exec.Proxy.Health,
+		Context: devPodConfig.DefaultContext,
+		Options: devPodConfig.ProviderOptions(provider.Name),
+		Config:  provider,
+		Stdout:  &buf,
+		Stderr:  cmd.Log.Writer(logrus.ErrorLevel, true),
+		Log:     cmd.Log,
+	})
 	if err != nil {
 		return fmt.Errorf("check health with provider \"%s\": %w", provider.Name, err)
 	}

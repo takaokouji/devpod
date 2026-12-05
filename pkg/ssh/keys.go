@@ -7,21 +7,21 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 
-	"github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/devpod/pkg/util"
-
-	"github.com/pkg/errors"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/devpod/pkg/util"
 	"golang.org/x/crypto/ssh"
 )
 
 var (
-	DevPodSSHHostKeyFile    = "id_devpod_rsa_host"
-	DevPodSSHPrivateKeyFile = "id_devpod_rsa"
-	DevPodSSHPublicKeyFile  = "id_devpod_rsa.pub"
+	DevPodSSHHostKeyFile    = "id_" + config.BinaryName + "_rsa_host"
+	DevPodSSHPrivateKeyFile = "id_" + config.BinaryName + "_rsa"
+	DevPodSSHPublicKeyFile  = "id_" + config.BinaryName + "_rsa.pub"
 )
 
 var keyLock sync.Mutex
@@ -29,7 +29,7 @@ var keyLock sync.Mutex
 func rsaKeyGen() (privateKey string, publicKey string, err error) {
 	privateKeyRaw, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
-		return "", "", errors.Errorf("generate private key: %v", err)
+		return "", "", fmt.Errorf("generate private key: %w", err)
 	}
 
 	return generateKeys(pem.Block{
@@ -38,7 +38,10 @@ func rsaKeyGen() (privateKey string, publicKey string, err error) {
 	}, privateKeyRaw)
 }
 
-func generateKeys(block pem.Block, cp crypto.Signer) (privateKey string, publicKey string, err error) {
+func generateKeys(
+	block pem.Block,
+	cp crypto.Signer,
+) (privateKey string, publicKey string, err error) {
 	pkBytes := pem.EncodeToMemory(&block)
 	privateKey = string(pkBytes)
 
@@ -82,15 +85,16 @@ func GetPrivateKeyRaw(context, workspaceID string) ([]byte, error) {
 func GetDevPodKeysDir() string {
 	dir, err := util.UserHomeDir()
 	if err == nil {
-		tempDir := filepath.Join(dir, ".devpod", "keys")
-		err = os.MkdirAll(tempDir, 0755)
+		tempDir := filepath.Join(dir, config.ConfigDirName, "keys")
+		// #nosec G301 -- TODO Consider using a more secure permission setting and ownership if needed.
+		err = os.MkdirAll(tempDir, 0o755)
 		if err == nil {
 			return tempDir
 		}
 	}
 
 	tempDir := os.TempDir()
-	return filepath.Join(tempDir, "devpod-ssh")
+	return filepath.Join(tempDir, config.BinaryName+"-ssh")
 }
 
 func GetDevPodHostKey() (string, error) {
@@ -121,7 +125,8 @@ func GetPrivateKeyRawBase(dir string) ([]byte, error) {
 	keyLock.Lock()
 	defer keyLock.Unlock()
 
-	err := os.MkdirAll(dir, 0755)
+	// #nosec G301 -- TODO Consider using a more secure permission setting and ownership if needed.
+	err := os.MkdirAll(dir, 0o755)
 	if err != nil {
 		return nil, err
 	}
@@ -133,24 +138,25 @@ func GetPrivateKeyRawBase(dir string) ([]byte, error) {
 	if err != nil {
 		pubKey, privateKey, err := makeSSHKeyPair()
 		if err != nil {
-			return nil, errors.Wrap(err, "generate key pair")
+			return nil, fmt.Errorf("generate key pair: %w", err)
 		}
 
-		err = os.WriteFile(publicKeyFile, []byte(pubKey), 0644)
+		// #nosec G306 -- TODO Consider using a more secure permission setting and ownership if needed.
+		err = os.WriteFile(publicKeyFile, []byte(pubKey), 0o644)
 		if err != nil {
-			return nil, errors.Wrap(err, "write public ssh key")
+			return nil, fmt.Errorf("write public ssh key: %w", err)
 		}
 
-		err = os.WriteFile(privateKeyFile, []byte(privateKey), 0600)
+		err = os.WriteFile(privateKeyFile, []byte(privateKey), 0o600)
 		if err != nil {
-			return nil, errors.Wrap(err, "write private ssh key")
+			return nil, fmt.Errorf("write private ssh key: %w", err)
 		}
 	}
 
 	// read private key
 	out, err := os.ReadFile(privateKeyFile)
 	if err != nil {
-		return nil, errors.Wrap(err, "read private ssh key")
+		return nil, fmt.Errorf("read private ssh key: %w", err)
 	}
 
 	return out, nil
@@ -160,7 +166,8 @@ func GetHostKeyBase(dir string) (string, error) {
 	keyLock.Lock()
 	defer keyLock.Unlock()
 
-	err := os.MkdirAll(dir, 0755)
+	// #nosec G301 -- TODO Consider using a more secure permission setting and ownership if needed.
+	err := os.MkdirAll(dir, 0o755)
 	if err != nil {
 		return "", err
 	}
@@ -171,19 +178,19 @@ func GetHostKeyBase(dir string) (string, error) {
 	if err != nil {
 		privateKey, err := makeHostKey()
 		if err != nil {
-			return "", errors.Wrap(err, "generate host key")
+			return "", fmt.Errorf("generate host key: %w", err)
 		}
 
-		err = os.WriteFile(hostKeyFile, []byte(privateKey), 0600)
+		err = os.WriteFile(hostKeyFile, []byte(privateKey), 0o600)
 		if err != nil {
-			return "", errors.Wrap(err, "write host key")
+			return "", fmt.Errorf("write host key: %w", err)
 		}
 	}
 
 	// read public key
 	out, err := os.ReadFile(hostKeyFile)
 	if err != nil {
-		return "", errors.Wrap(err, "read host ssh key")
+		return "", fmt.Errorf("read host ssh key: %w", err)
 	}
 
 	return base64.StdEncoding.EncodeToString(out), nil
@@ -193,7 +200,8 @@ func GetPublicKeyBase(dir string) (string, error) {
 	keyLock.Lock()
 	defer keyLock.Unlock()
 
-	err := os.MkdirAll(dir, 0755)
+	// #nosec G301 -- TODO Consider using a more secure permission setting and ownership if needed.
+	err := os.MkdirAll(dir, 0o755)
 	if err != nil {
 		return "", err
 	}
@@ -205,24 +213,25 @@ func GetPublicKeyBase(dir string) (string, error) {
 	if err != nil {
 		pubKey, privateKey, err := makeSSHKeyPair()
 		if err != nil {
-			return "", errors.Wrap(err, "generate key pair")
+			return "", fmt.Errorf("generate key pair: %w", err)
 		}
 
-		err = os.WriteFile(publicKeyFile, []byte(pubKey), 0644)
+		// #nosec G306 -- TODO Consider using a more secure permission setting and ownership if needed.
+		err = os.WriteFile(publicKeyFile, []byte(pubKey), 0o644)
 		if err != nil {
-			return "", errors.Wrap(err, "write public ssh key")
+			return "", fmt.Errorf("write public ssh key: %w", err)
 		}
 
-		err = os.WriteFile(privateKeyFile, []byte(privateKey), 0600)
+		err = os.WriteFile(privateKeyFile, []byte(privateKey), 0o600)
 		if err != nil {
-			return "", errors.Wrap(err, "write private ssh key")
+			return "", fmt.Errorf("write private ssh key: %w", err)
 		}
 	}
 
 	// read public key
 	out, err := os.ReadFile(publicKeyFile)
 	if err != nil {
-		return "", errors.Wrap(err, "read public ssh key")
+		return "", fmt.Errorf("read public ssh key: %w", err)
 	}
 
 	return base64.StdEncoding.EncodeToString(out), nil

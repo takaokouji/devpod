@@ -1,4 +1,5 @@
 import { ProWorkspaceInstance } from "@/contexts"
+import { CONTAINER_NAME } from "@/client/repo"
 import {
   CPU,
   Clock,
@@ -30,9 +31,15 @@ import { ManagementV1DevPodWorkspaceTemplate } from "@loft-enterprise/client/gen
 import dayjs from "dayjs"
 import { ReactElement, ReactNode, cloneElement, useMemo } from "react"
 import { WorkspaceStatus } from "./WorkspaceStatus"
-import { ManagementV1DevPodWorkspaceInstanceKubernetesStatus } from "@loft-enterprise/client/gen/models/managementV1DevPodWorkspaceInstanceKubernetesStatus"
-import { ManagementV1DevPodWorkspaceInstancePodStatus, ManagementV1DevPodWorkspaceInstancePodStatusPhaseEnum } from "@loft-enterprise/client/gen/models/managementV1DevPodWorkspaceInstancePodStatus"
-import { ManagementV1DevPodWorkspaceInstancePersistentVolumeClaimStatus, ManagementV1DevPodWorkspaceInstancePersistentVolumeClaimStatusPhaseEnum } from "@loft-enterprise/client/gen/models/managementV1DevPodWorkspaceInstancePersistentVolumeClaimStatus"
+import { StorageV1DevPodWorkspaceInstanceKubernetesStatus } from "@loft-enterprise/client/gen/models/storageV1DevPodWorkspaceInstanceKubernetesStatus"
+import {
+  StorageV1DevPodWorkspaceInstancePodStatus,
+  StorageV1DevPodWorkspaceInstancePodStatusPhaseEnum,
+} from "@loft-enterprise/client/gen/models/storageV1DevPodWorkspaceInstancePodStatus"
+import {
+  StorageV1DevPodWorkspaceInstancePersistentVolumeClaimStatus,
+  StorageV1DevPodWorkspaceInstancePersistentVolumeClaimStatusPhaseEnum,
+} from "@loft-enterprise/client/gen/models/storageV1DevPodWorkspaceInstancePersistentVolumeClaimStatus"
 import { quantityToScalar } from "@kubernetes/client-node/dist/util"
 
 type TWorkspaceDetailsProps = Readonly<{
@@ -53,23 +60,19 @@ export function WorkspaceDetails({
     Source.fromRaw(instance.metadata?.annotations?.[Annotations.WorkspaceSource])
   )
   const owner = useMemo(() => {
-    return instance?.spec?.owner?.user ?? instance?.spec?.owner?.team ?? "unknown"
+    return instance.spec?.owner?.user ?? instance.spec?.owner?.team ?? "unknown"
   }, [instance])
 
   const mainContainerImage = useMemo(
     () =>
-      instance?.status?.kubernetes?.podStatus?.containerStatuses?.find(
-        ({ name }) => name === "devpod"
+      instance.status?.kubernetes?.podStatus?.containerStatuses?.find(
+        ({ name }) => name === CONTAINER_NAME
       )?.image,
     [instance.status?.kubernetes]
   )
 
   // Format timespan labels.
   const [lastActivity, created] = useMemo(() => {
-    if (!instance) {
-      return [undefined, undefined]
-    }
-
     const lastActivityDate = getLastActivity(instance)
     const lastActivityFormatted = lastActivityDate
       ? dayjs(lastActivityDate).from(Date.now())
@@ -169,7 +172,7 @@ export function WorkspaceDetails({
           <StackedWorkspaceInfoDetail icon={Dashboard} label={<Text>Avg. Latency</Text>}>
             <Text>
               {instance.status?.metrics?.latencyMs
-                ? instance.status.metrics.latencyMs?.toFixed(2) + "ms"
+                ? instance.status.metrics.latencyMs.toFixed(2) + "ms"
                 : "-"}
             </Text>
           </StackedWorkspaceInfoDetail>
@@ -339,20 +342,20 @@ function ParameterDetail({ icon: Icon, label, children }: TParameterDetailProps)
 }
 
 type TKubernetesDetailsProps = Readonly<{
-  status: ManagementV1DevPodWorkspaceInstanceKubernetesStatus
+  status: StorageV1DevPodWorkspaceInstanceKubernetesStatus
 }>
 function KubernetesDetails({ status }: TKubernetesDetailsProps) {
   const storageCapacity = status.persistentVolumeClaimStatus?.capacity?.["storage"]
   const resources = useMemo(() => {
     const mainContainerResources = status.podStatus?.containerResources?.find(
-      ({ name }) => name === "devpod"
+      ({ name }) => name === CONTAINER_NAME
     )
     if (!mainContainerResources) {
       return []
     }
 
     const mainContainerMetrics = status.podStatus?.containerMetrics?.find(
-      ({ name }) => name === "devpod"
+      ({ name }) => name === CONTAINER_NAME
     )
     const indexedMetrics: Record<string, string> = {}
     if (mainContainerMetrics?.usage) {
@@ -367,17 +370,15 @@ function KubernetesDetails({ status }: TKubernetesDetailsProps) {
       })
     }
 
-    return Object.entries(mainContainerResources.resources?.limits ?? {}).map(
-      ([type, quantity]) => {
-        const used = indexedMetrics[type]
-        let usagePercentage = calculateUsagePercentage(
-          quantityToScalarBigInt(used),
-          quantityToScalarBigInt(quantity)
-        )
+    return Object.entries(mainContainerResources.resources.limits ?? {}).map(([type, quantity]) => {
+      const used = indexedMetrics[type]
+      const usagePercentage = calculateUsagePercentage(
+        quantityToScalarBigInt(used),
+        quantityToScalarBigInt(quantity)
+      )
 
-        return getResourceDetails(type, quantity, used, usagePercentage)
-      }
-    )
+      return getResourceDetails(type, quantity, used, usagePercentage)
+    })
   }, [status.podStatus])
 
   return (
@@ -389,7 +390,9 @@ function KubernetesDetails({ status }: TKubernetesDetailsProps) {
       )}
 
       {status.podStatus && <PodStatus podStatus={status.podStatus} />}
-      {status.persistentVolumeClaimStatus && <PvcStatus pvcStatus={status.persistentVolumeClaimStatus} />}
+      {status.persistentVolumeClaimStatus && (
+        <PvcStatus pvcStatus={status.persistentVolumeClaimStatus} />
+      )}
 
       {resources.map((resource) => {
         return (
@@ -410,8 +413,8 @@ function KubernetesDetails({ status }: TKubernetesDetailsProps) {
                   ? resource.usagePercentage + "%"
                   : "-"
                 : resource.used != null
-                ? resource.used + (resource.unit ?? "")
-                : "-"}
+                  ? resource.used + (resource.unit ?? "")
+                  : "-"}
             </Text>
           </StackedWorkspaceInfoDetail>
         )
@@ -420,21 +423,25 @@ function KubernetesDetails({ status }: TKubernetesDetailsProps) {
   )
 }
 
-function PodStatus({ podStatus }: { podStatus: ManagementV1DevPodWorkspaceInstancePodStatus }) {
+function PodStatus({ podStatus }: { podStatus: StorageV1DevPodWorkspaceInstancePodStatus }) {
   const phase = podStatus.phase
   const phaseColor = {
-    [ManagementV1DevPodWorkspaceInstancePodStatusPhaseEnum.Pending]: "yellow.500",
-    [ManagementV1DevPodWorkspaceInstancePodStatusPhaseEnum.Running]: "",
-    [ManagementV1DevPodWorkspaceInstancePodStatusPhaseEnum.Succeeded]: "red.400",
-    [ManagementV1DevPodWorkspaceInstancePodStatusPhaseEnum.Failed]: "red.400",
-    [ManagementV1DevPodWorkspaceInstancePodStatusPhaseEnum.Unknown]: "red.400",
+    [StorageV1DevPodWorkspaceInstancePodStatusPhaseEnum.Pending]: "yellow.500",
+    [StorageV1DevPodWorkspaceInstancePodStatusPhaseEnum.Running]: "",
+    [StorageV1DevPodWorkspaceInstancePodStatusPhaseEnum.Succeeded]: "red.400",
+    [StorageV1DevPodWorkspaceInstancePodStatusPhaseEnum.Failed]: "red.400",
+    [StorageV1DevPodWorkspaceInstancePodStatusPhaseEnum.Unknown]: "red.400",
   }
 
   let reason = podStatus.reason
   let message = podStatus.message
-  if (phase !== ManagementV1DevPodWorkspaceInstancePodStatusPhaseEnum.Running) {
+  if (phase !== StorageV1DevPodWorkspaceInstancePodStatusPhaseEnum.Running) {
     // check container status first
-    const containerStatus = podStatus.containerStatuses?.find((container) => container.name === "devpod" && (container.state?.waiting?.reason || container.state?.terminated?.reason))
+    const containerStatus = podStatus.containerStatuses?.find(
+      (container) =>
+        container.name === CONTAINER_NAME &&
+        (container.state?.waiting?.reason || container.state?.terminated?.reason)
+    )
     if (containerStatus) {
       if (containerStatus.state?.waiting) {
         reason = containerStatus.state.waiting.reason
@@ -442,7 +449,10 @@ function PodStatus({ podStatus }: { podStatus: ManagementV1DevPodWorkspaceInstan
       } else if (containerStatus.state?.terminated) {
         reason = containerStatus.state.terminated.reason
         message = containerStatus.state.terminated.message
-        if (!containerStatus.state.terminated.message && containerStatus.state.terminated.exitCode != 0) {
+        if (
+          !containerStatus.state.terminated.message &&
+          containerStatus.state.terminated.exitCode != 0
+        ) {
           message = "Exit code: " + containerStatus.state.terminated.exitCode
         }
       }
@@ -450,7 +460,9 @@ function PodStatus({ podStatus }: { podStatus: ManagementV1DevPodWorkspaceInstan
 
     // check pod conditions
     if (!reason && !message) {
-      const podCondition = podStatus.conditions?.find((condition) => condition.status === "False" && condition.reason)
+      const podCondition = podStatus.conditions?.find(
+        (condition) => condition.status === "False" && condition.reason
+      )
       if (podCondition) {
         reason = podCondition.reason
         message = podCondition.message
@@ -470,8 +482,8 @@ function PodStatus({ podStatus }: { podStatus: ManagementV1DevPodWorkspaceInstan
     if (!reason && !message) {
       const normalEvent = podStatus.events?.find((event) => event.type === "Normal")
       if (normalEvent) {
-            reason = normalEvent.reason
-            message = normalEvent.message
+        reason = normalEvent.reason
+        message = normalEvent.message
       }
     }
   }
@@ -479,28 +491,41 @@ function PodStatus({ podStatus }: { podStatus: ManagementV1DevPodWorkspaceInstan
   return (
     <StackedWorkspaceInfoDetail icon={Dashboard} label={<Text>Pod</Text>}>
       <Text color={phase ? phaseColor[phase] : "gray.500"}>
-        {phase === ManagementV1DevPodWorkspaceInstancePodStatusPhaseEnum.Running ? podStatus.phase : (
-          (reason && message) ? <Tooltip label={message}>
-            <Text>{podStatus.phase} ({reason})</Text>
-          </Tooltip> : (reason ? <Text>{podStatus.phase} ({reason})</Text> : podStatus.phase)
+        {phase === StorageV1DevPodWorkspaceInstancePodStatusPhaseEnum.Running ? (
+          podStatus.phase
+        ) : reason && message ? (
+          <Tooltip label={message}>
+            <Text>
+              {podStatus.phase} ({reason})
+            </Text>
+          </Tooltip>
+        ) : reason ? (
+          <Text>
+            {podStatus.phase} ({reason})
+          </Text>
+        ) : (
+          podStatus.phase
         )}
       </Text>
     </StackedWorkspaceInfoDetail>
   )
 }
 
-
-function PvcStatus({ pvcStatus }: { pvcStatus: ManagementV1DevPodWorkspaceInstancePersistentVolumeClaimStatus }) {
+function PvcStatus({
+  pvcStatus,
+}: {
+  pvcStatus: StorageV1DevPodWorkspaceInstancePersistentVolumeClaimStatus
+}) {
   const phase = pvcStatus.phase
   const phaseColor = {
-    [ManagementV1DevPodWorkspaceInstancePersistentVolumeClaimStatusPhaseEnum.Pending]: "yellow.500",
-    [ManagementV1DevPodWorkspaceInstancePersistentVolumeClaimStatusPhaseEnum.Bound]: "",
-    [ManagementV1DevPodWorkspaceInstancePersistentVolumeClaimStatusPhaseEnum.Lost]: "red.400",
-  } 
+    [StorageV1DevPodWorkspaceInstancePersistentVolumeClaimStatusPhaseEnum.Pending]: "yellow.500",
+    [StorageV1DevPodWorkspaceInstancePersistentVolumeClaimStatusPhaseEnum.Bound]: "",
+    [StorageV1DevPodWorkspaceInstancePersistentVolumeClaimStatusPhaseEnum.Lost]: "red.400",
+  }
 
   let reason: string | undefined = ""
   let message: string | undefined = ""
-  if (phase !== ManagementV1DevPodWorkspaceInstancePersistentVolumeClaimStatusPhaseEnum.Bound) {
+  if (phase !== StorageV1DevPodWorkspaceInstancePersistentVolumeClaimStatusPhaseEnum.Bound) {
     reason = pvcStatus.conditions?.find((condition) => condition.status === "False")?.reason
     message = pvcStatus.conditions?.find((condition) => condition.status === "False")?.message
 
@@ -526,9 +551,21 @@ function PvcStatus({ pvcStatus }: { pvcStatus: ManagementV1DevPodWorkspaceInstan
   return (
     <StackedWorkspaceInfoDetail icon={Dashboard} label={<Text>Volume</Text>}>
       <Text color={phase ? phaseColor[phase] : "gray.500"}>
-        {phase === ManagementV1DevPodWorkspaceInstancePersistentVolumeClaimStatusPhaseEnum.Bound ? pvcStatus.phase : ((reason && message) ? <Tooltip label={message}>
-          <Text>{pvcStatus.phase} ({reason})</Text>
-        </Tooltip> : reason ? <Text>{pvcStatus.phase} ({reason})</Text> : pvcStatus.phase) }
+        {phase === StorageV1DevPodWorkspaceInstancePersistentVolumeClaimStatusPhaseEnum.Bound ? (
+          pvcStatus.phase
+        ) : reason && message ? (
+          <Tooltip label={message}>
+            <Text>
+              {pvcStatus.phase} ({reason})
+            </Text>
+          </Tooltip>
+        ) : reason ? (
+          <Text>
+            {pvcStatus.phase} ({reason})
+          </Text>
+        ) : (
+          pvcStatus.phase
+        )}
       </Text>
     </StackedWorkspaceInfoDetail>
   )
@@ -638,6 +675,7 @@ function formatContainerImage(fullImageName: string): string {
     if (path.startsWith("/")) {
       return path.substring(1, path.length)
     }
+
     return path
   } catch {
     return fullImageName

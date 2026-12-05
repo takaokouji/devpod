@@ -7,11 +7,11 @@ import (
 	"os/exec"
 	"path/filepath"
 
-	copypkg "github.com/loft-sh/devpod/pkg/copy"
-	"github.com/loft-sh/devpod/pkg/devcontainer/config"
-	shellpkg "github.com/loft-sh/devpod/pkg/shell"
-	"github.com/loft-sh/log"
-	"github.com/loft-sh/ssh"
+	copypkg "github.com/skevetter/devpod/pkg/copy"
+	"github.com/skevetter/devpod/pkg/devcontainer/config"
+	shellpkg "github.com/skevetter/devpod/pkg/shell"
+	"github.com/skevetter/log"
+	"github.com/skevetter/ssh"
 )
 
 func NewContainerServer(addr string, workdir string, log log.Logger) (Server, error) {
@@ -90,13 +90,13 @@ func (s *containerServer) handler(sess ssh.Session) {
 	}
 
 	if ssh.AgentRequested(sess) {
-		l, tmpDir, err := setupAgentListener(sess, "")
+		l, tmpDir, err := setupAgentListener("")
 		if err != nil {
 			exitWithError(sess, err, s.log)
 			return
 		}
-		defer l.Close()
-		defer os.RemoveAll(tmpDir)
+		defer func() { _ = l.Close() }()
+		defer func() { _ = os.RemoveAll(tmpDir) }()
 
 		err = chownListener(l.Addr().String(), sess.User())
 		if err != nil {
@@ -110,7 +110,13 @@ func (s *containerServer) handler(sess ssh.Session) {
 	}
 
 	if isPty {
-		err = execPTY(sess, ptyReq, winCh, cmd, s.log)
+		err = execPTY(ptyExecParams{
+			sess:   sess,
+			ptyReq: ptyReq,
+			winCh:  winCh,
+			cmd:    cmd,
+			log:    s.log,
+		})
 	} else {
 		err = execNonPTY(sess, cmd, s.log)
 	}

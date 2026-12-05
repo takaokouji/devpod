@@ -4,11 +4,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/loft-sh/api/v4/pkg/devpod"
-	"github.com/loft-sh/devpod/pkg/config"
-	devcontainerconfig "github.com/loft-sh/devpod/pkg/devcontainer/config"
-	"github.com/loft-sh/devpod/pkg/git"
-	"github.com/loft-sh/devpod/pkg/types"
+	"github.com/skevetter/api/pkg/devsy"
+	"github.com/skevetter/devpod/pkg/config"
+	devcontainerconfig "github.com/skevetter/devpod/pkg/devcontainer/config"
+	"github.com/skevetter/devpod/pkg/git"
+	"github.com/skevetter/devpod/pkg/types"
+	"github.com/skevetter/devpod/pkg/util"
 )
 
 var (
@@ -30,16 +31,16 @@ type Workspace struct {
 	Picture string `json:"picture,omitempty"`
 
 	// Provider is the provider used to create this workspace
-	Provider WorkspaceProviderConfig `json:"provider,omitempty"`
+	Provider WorkspaceProviderConfig `json:"provider"`
 
 	// Machine is the machine to use for this workspace
-	Machine WorkspaceMachineConfig `json:"machine,omitempty"`
+	Machine WorkspaceMachineConfig `json:"machine"`
 
 	// IDE holds IDE specific settings
-	IDE WorkspaceIDEConfig `json:"ide,omitempty"`
+	IDE WorkspaceIDEConfig `json:"ide"`
 
 	// Source is the source where this workspace will be created from
-	Source WorkspaceSource `json:"source,omitempty"`
+	Source WorkspaceSource `json:"source"`
 
 	// DevContainerImage is the container image to use, overriding whatever is in the devcontainer.json
 	DevContainerImage string `json:"devContainerImage,omitempty"`
@@ -51,10 +52,10 @@ type Workspace struct {
 	DevContainerConfig *devcontainerconfig.DevContainerConfig `json:"devContainerConfig,omitempty"`
 
 	// CreationTimestamp is the timestamp when this workspace was created
-	CreationTimestamp types.Time `json:"creationTimestamp,omitempty"`
+	CreationTimestamp types.Time `json:"creationTimestamp"`
 
 	// LastUsedTimestamp holds the timestamp when this workspace was last accessed
-	LastUsedTimestamp types.Time `json:"lastUsed,omitempty"`
+	LastUsedTimestamp types.Time `json:"lastUsed"`
 
 	// Context is the context where this config file was loaded from
 	Context string `json:"context,omitempty"`
@@ -70,6 +71,9 @@ type Workspace struct {
 
 	// Path to the file where the SSH config to access the workspace is stored
 	SSHConfigPath string `json:"sshConfigPath,omitempty"`
+
+	// Path to an alternate file where DevPod entries are written (for read-only SSH configs)
+	SSHConfigIncludePath string `json:"sshConfigIncludePath,omitempty"`
 }
 
 type ProMetadata struct {
@@ -136,20 +140,20 @@ type WorkspaceSource struct {
 
 type ContainerWorkspaceInfo struct {
 	// IDE holds the ide config options
-	IDE WorkspaceIDEConfig `json:"ide,omitempty"`
+	IDE WorkspaceIDEConfig `json:"ide"`
 
 	// CLIOptions holds the cli options
-	CLIOptions CLIOptions `json:"cliOptions,omitempty"`
+	CLIOptions CLIOptions `json:"cliOptions"`
 
 	// Dockerless holds custom dockerless configuration
-	Dockerless ProviderDockerlessOptions `json:"dockerless,omitempty"`
+	Dockerless ProviderDockerlessOptions `json:"dockerless"`
 
 	// ContainerTimeout is the timeout in minutes to wait until the agent tries
 	// to delete the container.
 	ContainerTimeout string `json:"containerInactivityTimeout,omitempty"`
 
 	// Source is a WorkspaceSource to be used inside the container
-	Source WorkspaceSource `json:"source,omitempty"`
+	Source WorkspaceSource `json:"source"`
 
 	// ContentFolder holds the folder where the content is stored
 	ContentFolder string `json:"contentFolder,omitempty"`
@@ -158,7 +162,7 @@ type ContainerWorkspaceInfo struct {
 	PullFromInsideContainer types.StrBool `json:"pullFromInsideContainer,omitempty"`
 
 	// Agent holds the agent info
-	Agent ProviderAgentConfig `json:"agent,omitempty"`
+	Agent ProviderAgentConfig `json:"agent"`
 }
 
 type AgentWorkspaceInfo struct {
@@ -176,10 +180,10 @@ type AgentWorkspaceInfo struct {
 	Machine *Machine `json:"machine,omitempty"`
 
 	// Agent holds the agent info
-	Agent ProviderAgentConfig `json:"agent,omitempty"`
+	Agent ProviderAgentConfig `json:"agent"`
 
 	// CLIOptions holds the cli options
-	CLIOptions CLIOptions `json:"cliOptions,omitempty"`
+	CLIOptions CLIOptions `json:"cliOptions"`
 
 	// Options holds the filled provider options for this workspace
 	Options map[string]config.OptionValue `json:"options,omitempty"`
@@ -199,7 +203,7 @@ type AgentWorkspaceInfo struct {
 
 type CLIOptions struct {
 	// Platform are the platform options
-	Platform devpod.PlatformOptions `json:"platformOptions,omitempty"`
+	Platform devsy.PlatformOptions `json:"platformOptions"`
 
 	// up options
 	ID                          string            `json:"id,omitempty"`
@@ -209,6 +213,7 @@ type CLIOptions struct {
 	PrebuildRepositories        []string          `json:"prebuildRepositories,omitempty"`
 	DevContainerImage           string            `json:"devContainerImage,omitempty"`
 	DevContainerPath            string            `json:"devContainerPath,omitempty"`
+	DevContainerID              string            `json:"devContainerID,omitempty"`
 	WorkspaceEnv                []string          `json:"workspaceEnv,omitempty"`
 	WorkspaceEnvFile            []string          `json:"workspaceEnvFile,omitempty"`
 	InitEnv                     []string          `json:"initEnv,omitempty"`
@@ -222,25 +227,64 @@ type CLIOptions struct {
 	GitSSHSigningKey            string            `json:"gitSshSigningKey,omitempty"`
 	SSHAuthSockID               string            `json:"sshAuthSockID,omitempty"` // ID to use when looking for SSH_AUTH_SOCK, defaults to a new random ID if not set (only used for browser IDEs)
 	StrictHostKeyChecking       bool              `json:"strictHostKeyChecking,omitempty"`
+	AdditionalFeatures          string            `json:"additionalFeatures,omitempty"`
+	Mounts                      []string          `json:"mounts,omitempty"`
+	ExtraDevContainerPath       string            `json:"extraDevContainerPath,omitempty"`
+	User                        string            `json:"user,omitempty"`
+	Userns                      string            `json:"userns,omitempty"`
+	UidMap                      []string          `json:"uidMap,omitempty"`
+	GidMap                      []string          `json:"gidMap,omitempty"`
+
+	// ExtraDevContainerConfig carries the parsed local file to remote providers.
+	ExtraDevContainerConfig *devcontainerconfig.DevContainerConfig `json:"extraDevContainerConfig,omitempty"`
 
 	// build options
-	Repository string   `json:"repository,omitempty"`
-	SkipPush   bool     `json:"skipPush,omitempty"`
-	Platforms  []string `json:"platform,omitempty"`
-	Tag        []string `json:"tag,omitempty"`
+	// Repository specifies the container registry repository to push the built image to (e.g., ghcr.io/user/image).
+	// When set, the image will be tagged and pushed to this repository after building.
+	Repository string `json:"repository,omitempty"`
+	// SkipPush prevents pushing the built image to the repository. Useful for testing builds
+	// without affecting the registry. When true, the image is only built and loaded locally.
+	SkipPush bool `json:"skipPush,omitempty"`
+	// PushDuringBuild pushes the image directly to the registry during the build process,
+	// skipping the load-to-daemon step. This is an optimization for CI/CD workflows. When true,
+	// the build uses BuildKit's direct push capability (--push flag) instead of the default
+	// load behavior (--load flag). Requires Repository to be set and cannot be
+	// used with SkipPush.
+	PushDuringBuild bool `json:"pushDuringBuild,omitempty"`
+	// Platforms specifies the target platforms for multi-architecture builds (e.g., linux/amd64,linux/arm64).
+	Platforms []string `json:"platform,omitempty"`
+	// Tag specifies additional image tags to apply to the built image beyond the default prebuild hash tag.
+	Tag []string `json:"tag,omitempty"`
 
-	ForceBuild            bool `json:"forceBuild,omitempty"`
-	ForceDockerless       bool `json:"forceDockerless,omitempty"`
+	// ForceBuild forces a rebuild even if a cached image exists.
+	ForceBuild bool `json:"forceBuild,omitempty"`
+	// ForceDockerless forces the use of a dockerless build approach.
+	ForceDockerless bool `json:"forceDockerless,omitempty"`
+	// ForceInternalBuildKit forces the use of internal BuildKit instead of docker buildx.
 	ForceInternalBuildKit bool `json:"forceInternalBuildKit,omitempty"`
 }
 
+// BuildOptions extends CLIOptions with additional build-specific configuration.
 type BuildOptions struct {
 	CLIOptions
 
-	Platform      string
+	// Platform specifies the target platform for the build (e.g., linux/amd64).
+	Platform string
+	// RegistryCache specifies a registry location to use for build cache storage and retrieval.
+	// When set, BuildKit will use type=registry cache with this reference.
 	RegistryCache string
-	ExportCache   bool
-	NoBuild       bool
+	// ExportCache controls whether to export the build cache to the registry.
+	// Only applies when RegistryCache is set.
+	ExportCache bool
+	// NoBuild prevents building the container image. When true, the command will fail if the image
+	// does not already exist. Used to enforce that images must be pre-built.
+	NoBuild bool
+	// PushDuringBuild enables pushing the image directly to the registry during the build process,
+	// bypassing the load-to-daemon step. This improves build performance in CI/CD
+	// environments by avoiding the tar export/import overhead. When enabled, the image is pushed
+	// directly from BuildKit to the registry without being loaded into the local Docker daemon.
+	// This requires a repository to be specified and is mutually exclusive with SkipPush.
+	PushDuringBuild bool
 }
 
 func (w WorkspaceSource) String() string {
@@ -288,8 +332,8 @@ func (w WorkspaceSource) Type() string {
 }
 
 func ParseWorkspaceSource(source string) *WorkspaceSource {
-	if strings.HasPrefix(source, WorkspaceSourceGit) {
-		gitRepo, gitPRReference, gitBranch, gitCommit, gitSubdir := git.NormalizeRepository(strings.TrimPrefix(source, WorkspaceSourceGit))
+	if after, ok := strings.CutPrefix(source, WorkspaceSourceGit); ok {
+		gitRepo, gitPRReference, gitBranch, gitCommit, gitSubdir := git.NormalizeRepository(after)
 		return &WorkspaceSource{
 			GitRepository:  gitRepo,
 			GitPRReference: gitPRReference,
@@ -297,17 +341,18 @@ func ParseWorkspaceSource(source string) *WorkspaceSource {
 			GitCommit:      gitCommit,
 			GitSubPath:     gitSubdir,
 		}
-	} else if strings.HasPrefix(source, WorkspaceSourceLocal) {
+	} else if after, ok := strings.CutPrefix(source, WorkspaceSourceLocal); ok {
+		after = util.ExpandTilde(after)
 		return &WorkspaceSource{
-			LocalFolder: strings.TrimPrefix(source, WorkspaceSourceLocal),
+			LocalFolder: after,
 		}
-	} else if strings.HasPrefix(source, WorkspaceSourceImage) {
+	} else if after, ok := strings.CutPrefix(source, WorkspaceSourceImage); ok {
 		return &WorkspaceSource{
-			Image: strings.TrimPrefix(source, WorkspaceSourceImage),
+			Image: after,
 		}
-	} else if strings.HasPrefix(source, WorkspaceSourceContainer) {
+	} else if after, ok := strings.CutPrefix(source, WorkspaceSourceContainer); ok {
 		return &WorkspaceSource{
-			Container: strings.TrimPrefix(source, WorkspaceSourceContainer),
+			Container: after,
 		}
 	}
 

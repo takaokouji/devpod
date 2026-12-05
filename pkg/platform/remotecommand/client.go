@@ -6,19 +6,29 @@ import (
 	"io"
 
 	"github.com/gorilla/websocket"
-	"github.com/loft-sh/log"
+	"github.com/skevetter/log"
 )
 
-func ExecuteConn(ctx context.Context, rawConn *websocket.Conn, stdin io.Reader, stdout io.Writer, stderr io.Writer, log log.Logger) (int, error) {
+func ExecuteConn(
+	ctx context.Context,
+	rawConn *websocket.Conn,
+	stdin io.Reader,
+	stdout io.Writer,
+	stderr io.Writer,
+	log log.Logger,
+) (int, error) {
 	conn := NewWebsocketConn(rawConn)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	// close websocket connection
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	defer func() {
-		err := conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
+		err := conn.WriteMessage(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
+		)
 		if err != nil {
 			log.Debugf("error write close: %v", err)
 			return
@@ -52,17 +62,18 @@ func ExecuteConn(ctx context.Context, rawConn *websocket.Conn, stdin io.Reader, 
 			continue
 		}
 
-		if message.messageType == StdoutData {
+		switch message.messageType {
+		case StdoutData:
 			if _, err := io.Copy(stdout, message.data); err != nil {
 				log.Debugf("error read stdout: %v", err)
 				return 1, err
 			}
-		} else if message.messageType == StderrData {
+		case StderrData:
 			if _, err := io.Copy(stderr, message.data); err != nil {
 				log.Debugf("error read stderr: %v", err)
 				return 1, err
 			}
-		} else if message.messageType == ExitCode {
+		case ExitCode:
 			log.Debugf("exit code: %d", message.exitCode)
 			return int(message.exitCode), nil
 		}

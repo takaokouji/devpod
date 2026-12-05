@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,19 +13,25 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pkg/errors"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/interp"
 	"mvdan.cc/sh/v3/syntax"
 )
 
-func RunEmulatedShell(ctx context.Context, command string, stdin io.Reader, stdout io.Writer, stderr io.Writer, env []string) error {
+func RunEmulatedShell(
+	ctx context.Context,
+	command string,
+	stdin io.Reader,
+	stdout io.Writer,
+	stderr io.Writer,
+	env []string,
+) error {
 	command = strings.ReplaceAll(command, "\r", "")
 
 	// Let's parse the complete command
 	parsed, err := syntax.NewParser().Parse(strings.NewReader(command), "")
 	if err != nil {
-		return errors.Wrap(err, "parse shell command")
+		return fmt.Errorf("parse shell command: %w", err)
 	}
 
 	// use system default as environ if unspecified
@@ -46,28 +53,44 @@ func RunEmulatedShell(ctx context.Context, command string, stdin io.Reader, stdo
 		interp.StdIO(stdin, stdout, stderr),
 		interp.Env(expand.ListEnviron(env...)),
 		interp.Dir(dir),
-		interp.ExecHandler(func(ctx context.Context, args []string) error {
-			return defaultExecHandler(ctx, args)
-		}),
-		interp.OpenHandler(func(ctx context.Context, path string, flag int, perm os.FileMode) (io.ReadWriteCloser, error) {
-			if path == "/dev/null" {
-				return devNull{}, nil
+		interp.ExecHandlers(func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
+			return func(ctx context.Context, args []string) error {
+				return defaultExecHandler(ctx, args)
 			}
-
-			return defaultOpenHandler(ctx, path, flag, perm)
 		}),
+		// CallHandler intercepts builtin calls. mvdan.cc/sh/v3 v3.13.1 marks
+		// "kill" as a builtin but does not implement it, causing `kill` to
+		// silently fail instead of executing the system binary. Rewrite the
+		// command to an absolute path so IsBuiltin returns false and the
+		// real binary is executed via the exec handler.
+		interp.CallHandler(func(ctx context.Context, args []string) ([]string, error) {
+			if args[0] == "kill" {
+				args[0] = "/bin/kill"
+			}
+			return args, nil
+		}),
+		interp.OpenHandler(
+			func(ctx context.Context, path string, flag int, perm os.FileMode) (io.ReadWriteCloser, error) {
+				if path == "/dev/null" {
+					return devNull{}, nil
+				}
+
+				return defaultOpenHandler(ctx, path, flag, perm)
+			},
+		),
 	}
 
 	// Create shell runner
 	r, err := interp.New(options...)
 	if err != nil {
-		return errors.Wrap(err, "create shell runner")
+		return fmt.Errorf("create shell runner: %w", err)
 	}
 
 	// Run command
 	err = r.Run(ctx, parsed)
 	if err != nil {
-		if status, ok := interp.IsExitStatus(err); ok && status == 0 {
+		var exitStatus interp.ExitStatus
+		if errors.As(err, &exitStatus) && exitStatus == 0 {
 			return nil
 		}
 

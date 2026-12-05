@@ -9,21 +9,21 @@ import (
 	"net/url"
 	"os"
 
-	"github.com/loft-sh/devpod/cmd/pro/flags"
-	devpodhttp "github.com/loft-sh/devpod/pkg/http"
-	"github.com/loft-sh/devpod/pkg/platform/client"
-	"github.com/loft-sh/log"
+	"github.com/skevetter/devpod/cmd/pro/flags"
+	devpodhttp "github.com/skevetter/devpod/pkg/http"
+	"github.com/skevetter/devpod/pkg/platform/client"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-// HealthCmd holds the cmd flags
+// HealthCmd holds the cmd flags.
 type HealthCmd struct {
 	*flags.GlobalFlags
 
 	Log log.Logger
 }
 
-// NewHealthCmd creates a new command
+// NewHealthCmd creates a new command.
 func NewHealthCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 	cmd := &HealthCmd{
 		GlobalFlags: globalFlags,
@@ -42,7 +42,12 @@ func NewHealthCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 	return c
 }
 
-func (cmd *HealthCmd) Run(ctx context.Context, stdin io.Reader, stdout io.Writer, stderr io.Writer) error {
+func (cmd *HealthCmd) Run(
+	ctx context.Context,
+	stdin io.Reader,
+	stdout io.Writer,
+	stderr io.Writer,
+) error {
 	baseClient, err := client.InitClientFromPath(ctx, cmd.Config)
 	if err != nil {
 		return err

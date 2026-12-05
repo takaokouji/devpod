@@ -7,38 +7,39 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/loft-sh/devpod/cmd/flags"
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/types"
-	"github.com/loft-sh/devpod/pkg/workspace"
-	"github.com/loft-sh/log"
-	"github.com/loft-sh/log/table"
+	"github.com/skevetter/devpod/cmd/flags"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/table"
+	"github.com/skevetter/devpod/pkg/types"
+	"github.com/skevetter/devpod/pkg/workspace"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-// ListCmd holds the list cmd flags
+// ListCmd holds the list cmd flags.
 type ListCmd struct {
-	flags.GlobalFlags
+	*flags.GlobalFlags
 
 	Output string
 }
 
-// NewListCmd creates a new command
+// NewListCmd creates a new command.
 func NewListCmd(flags *flags.GlobalFlags) *cobra.Command {
 	cmd := &ListCmd{
-		GlobalFlags: *flags,
+		GlobalFlags: flags,
 	}
 	listCmd := &cobra.Command{
 		Use:     "list",
 		Aliases: []string{"ls"},
 		Short:   "List available providers",
 		Args:    cobra.NoArgs,
-		RunE: func(_ *cobra.Command, args []string) error {
-			return cmd.Run(context.Background())
+		RunE: func(cobraCmd *cobra.Command, args []string) error {
+			return cmd.Run(cobraCmd.Context())
 		},
 	}
 
-	listCmd.Flags().StringVar(&cmd.Output, "output", "plain", "The output format to use. Can be json or plain")
+	listCmd.Flags().
+		StringVar(&cmd.Output, "output", "plain", "The output format to use. Can be json or plain")
 	return listCmd
 }
 
@@ -48,7 +49,7 @@ type ProviderWithDefault struct {
 	Default bool `json:"default,omitempty"`
 }
 
-// Run runs the command logic
+// Run runs the command logic.
 func (cmd *ListCmd) Run(ctx context.Context) error {
 	devPodConfig, err := config.LoadConfig(cmd.Context, cmd.Provider)
 	if err != nil {
@@ -65,7 +66,8 @@ func (cmd *ListCmd) Run(ctx context.Context) error {
 		configuredProviders = map[string]*config.ProviderConfig{}
 	}
 
-	if cmd.Output == "plain" {
+	switch cmd.Output {
+	case "plain":
 		tableEntries := [][]string{}
 		for _, entry := range providers {
 			tableEntries = append(tableEntries, []string{
@@ -80,14 +82,14 @@ func (cmd *ListCmd) Run(ctx context.Context) error {
 			return tableEntries[i][0] < tableEntries[j][0]
 		})
 
-		table.PrintTable(log.Default, []string{
+		table.Print([]string{
 			"Name",
 			"Version",
 			"Default",
 			"Initialized",
 			"Description",
 		}, tableEntries)
-	} else if cmd.Output == "json" {
+	case "json":
 		retMap := map[string]ProviderWithDefault{}
 		for k, entry := range providers {
 			var dynamicOptions map[string]*types.Option
@@ -108,8 +110,11 @@ func (cmd *ListCmd) Run(ctx context.Context) error {
 			return err
 		}
 		fmt.Print(string(out))
-	} else {
-		return fmt.Errorf("unexpected output format, choose either json or plain. Got %s", cmd.Output)
+	default:
+		return fmt.Errorf(
+			"unexpected output format, choose either json or plain. Got %s",
+			cmd.Output,
+		)
 	}
 
 	return nil

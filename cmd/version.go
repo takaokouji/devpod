@@ -2,16 +2,16 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 
-	"github.com/loft-sh/devpod/pkg/version"
+	"github.com/skevetter/devpod/pkg/version"
 	"github.com/spf13/cobra"
 )
 
-// VersionCmd holds the ws-tunnel cmd flags
-type VersionCmd struct {
-}
+// VersionCmd holds the ws-tunnel cmd flags.
+type VersionCmd struct{}
 
-// NewVersionCmd creates a new ws-tunnel command
+// NewVersionCmd creates a new ws-tunnel command.
 func NewVersionCmd() *cobra.Command {
 	cmd := &VersionCmd{}
 	versionCmd := &cobra.Command{
@@ -24,8 +24,8 @@ func NewVersionCmd() *cobra.Command {
 	return versionCmd
 }
 
-// Run runs the command logic
+// Run runs the command logic.
 func (cmd *VersionCmd) Run(_ *cobra.Command, _ []string) error {
-	fmt.Print(version.GetVersion())
+	_, _ = fmt.Fprintln(os.Stdout, version.GetVersion())
 	return nil
 }

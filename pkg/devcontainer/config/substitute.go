@@ -8,7 +8,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/loft-sh/log/hash"
+	"github.com/skevetter/log/hash"
 )
 
 type ReplaceFunction func(match, variable string, args []string) string
@@ -25,12 +25,14 @@ type SubstitutionContext struct {
 	LocalWorkspaceFolder     string            `json:"LocalWorkspaceFolder,omitempty"`
 	ContainerWorkspaceFolder string            `json:"ContainerWorkspaceFolder,omitempty"`
 	Env                      map[string]string `json:"Env,omitempty"`
-
-	WorkspaceMount string `json:"WorkspaceMount,omitempty"`
+	WorkspaceMount           string            `json:"WorkspaceMount,omitempty"`
+	Userns                   string            `json:"Userns,omitempty"`
+	UidMap                   []string          `json:"UidMap,omitempty"`
+	GidMap                   []string          `json:"GidMap,omitempty"`
 }
 
-func Substitute(substitutionCtx *SubstitutionContext, config interface{}, out interface{}) error {
-	newVal := map[string]interface{}{}
+func Substitute(substitutionCtx *SubstitutionContext, config any, out any) error {
+	newVal := map[string]any{}
 	err := Convert(config, &newVal)
 	if err != nil {
 		return err
@@ -47,9 +49,12 @@ func Substitute(substitutionCtx *SubstitutionContext, config interface{}, out in
 	}
 
 	if substitutionCtx.ContainerWorkspaceFolder != "" {
-		substitutionCtx.ContainerWorkspaceFolder = ResolveString(substitutionCtx.ContainerWorkspaceFolder, func(match, variable string, args []string) string {
-			return replaceWithContext(isWindows, substitutionCtx, match, variable, args)
-		})
+		substitutionCtx.ContainerWorkspaceFolder = ResolveString(
+			substitutionCtx.ContainerWorkspaceFolder,
+			func(match, variable string, args []string) string {
+				return replaceWithContext(isWindows, substitutionCtx, match, variable, args)
+			},
+		)
 	}
 	retVal := substitute0(newVal, func(match, variable string, args []string) string {
 		return replaceWithContext(isWindows, substitutionCtx, match, variable, args)
@@ -63,8 +68,8 @@ func Substitute(substitutionCtx *SubstitutionContext, config interface{}, out in
 	return nil
 }
 
-func SubstituteContainerEnv(containerEnv map[string]string, config interface{}, out interface{}) error {
-	newVal := map[string]interface{}{}
+func SubstituteContainerEnv(containerEnv map[string]string, config any, out any) error {
+	newVal := map[string]any{}
 	err := Convert(config, &newVal)
 	if err != nil {
 		return err
@@ -83,7 +88,11 @@ func SubstituteContainerEnv(containerEnv map[string]string, config interface{}, 
 	return nil
 }
 
-func replaceWithContainerEnv(containerEnv map[string]string, match, variable string, args []string) string {
+func replaceWithContainerEnv(
+	containerEnv map[string]string,
+	match, variable string,
+	args []string,
+) string {
 	switch variable {
 	case "containerEnv":
 		return lookupValue(false, containerEnv, args, match)
@@ -92,7 +101,12 @@ func replaceWithContainerEnv(containerEnv map[string]string, match, variable str
 	}
 }
 
-func replaceWithContext(isWindows bool, substitutionCtx *SubstitutionContext, match, variable string, args []string) string {
+func replaceWithContext(
+	isWindows bool,
+	substitutionCtx *SubstitutionContext,
+	match, variable string,
+	args []string,
+) string {
 	switch variable {
 	case "devcontainerId":
 		if substitutionCtx.DevContainerID != "" {
@@ -152,16 +166,16 @@ func lookupValue(isWindows bool, env map[string]string, args []string, match str
 	return match
 }
 
-func substitute0(val interface{}, replace ReplaceFunction) interface{} {
+func substitute0(val any, replace ReplaceFunction) any {
 	switch t := val.(type) {
 	case string:
 		return ResolveString(t, replace)
-	case []interface{}:
+	case []any:
 		for i, v := range t {
 			t[i] = substitute0(v, replace)
 		}
 		return t
-	case map[string]interface{}:
+	case map[string]any:
 		for k, v := range t {
 			t[k] = substitute0(v, replace)
 		}

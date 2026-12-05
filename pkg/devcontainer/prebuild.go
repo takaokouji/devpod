@@ -7,12 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/loft-sh/devpod/pkg/devcontainer/build"
-	"github.com/loft-sh/devpod/pkg/devcontainer/config"
-	"github.com/loft-sh/devpod/pkg/driver"
-	"github.com/loft-sh/devpod/pkg/image"
-	"github.com/loft-sh/devpod/pkg/provider"
-	"github.com/pkg/errors"
+	"github.com/skevetter/devpod/pkg/devcontainer/build"
+	"github.com/skevetter/devpod/pkg/devcontainer/config"
+	"github.com/skevetter/devpod/pkg/driver"
+	"github.com/skevetter/devpod/pkg/image"
+	"github.com/skevetter/devpod/pkg/provider"
 )
 
 func (r *runner) Build(ctx context.Context, options provider.BuildOptions) (string, error) {
@@ -28,10 +27,6 @@ func (r *runner) Build(ctx context.Context, options provider.BuildOptions) (stri
 
 	prebuildRepo := getPrebuildRepository(substitutedConfig)
 
-	if !options.SkipPush && options.Repository == "" && prebuildRepo == "" {
-		return "", fmt.Errorf("repository needs to be specified")
-	}
-
 	// remove build information
 	defer func() {
 		contextPath := config.GetContextPath(substitutedConfig.Config)
@@ -41,7 +36,7 @@ func (r *runner) Build(ctx context.Context, options provider.BuildOptions) (stri
 	// check if we need to build container
 	buildInfo, err := r.build(ctx, substitutedConfig, substitutionContext, options)
 	if err != nil {
-		return "", errors.Wrap(err, "build image")
+		return "", fmt.Errorf("build image: %w", err)
 	}
 
 	// have a fallback value for PrebuildHash
@@ -70,14 +65,31 @@ func (r *runner) Build(ctx context.Context, options provider.BuildOptions) (stri
 		return prebuildImage, nil
 	}
 
+	// if push happened during build, skip the separate push workflow
+	// When PushDuringBuild is enabled, BuildKit already pushed the image directly to the
+	// registry during the build process. Skip the tag/push workflow below to avoid
+	// redundant operations. The image is already in the registry.
+	if options.PushDuringBuild {
+		return prebuildImage, nil
+	}
+
 	if isDockerComposeConfig(substitutedConfig.Config) {
-		if err := dockerDriver.TagDevContainer(ctx, buildInfo.ImageName, prebuildImage); err != nil {
-			return "", errors.Wrap(err, "tag image")
+		if err := dockerDriver.TagDevContainer(
+			ctx,
+			buildInfo.ImageName,
+			prebuildImage,
+		); err != nil {
+			return "", fmt.Errorf("tag image: %w", err)
 		}
 	}
 
+	// if no repository is specified, skip push (mirrors devcontainer CLI behavior)
+	if options.Repository == "" && prebuildRepo == "" {
+		return prebuildImage, nil
+	}
+
 	// check if we can push image
-	if err := image.CheckPushPermissions(prebuildImage); err != nil {
+	if err := image.CheckPushPermissions(ctx, prebuildImage); err != nil {
 		return "", fmt.Errorf(
 			"cannot push to repository %s. Please make sure you are logged into the registry and credentials are available. (Error: %w)",
 			prebuildImage,
@@ -98,14 +110,14 @@ func (r *runner) Build(ctx context.Context, options provider.BuildOptions) (stri
 	// tag the image
 	for _, imageRef := range imageRefs {
 		if err := dockerDriver.TagDevContainer(ctx, prebuildImage, imageRef); err != nil {
-			return "", errors.Wrap(err, "tag image")
+			return "", fmt.Errorf("tag image: %w", err)
 		}
 	}
 
 	// push the image to the registry
 	for _, imageRef := range imageRefs {
 		if err := dockerDriver.PushDevContainer(ctx, imageRef); err != nil {
-			return "", errors.Wrap(err, "push image")
+			return "", fmt.Errorf("push image: %w", err)
 		}
 	}
 

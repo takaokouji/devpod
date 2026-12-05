@@ -25,9 +25,12 @@ import {
 import { useMemo, useRef } from "react"
 import { FaBug } from "react-icons/fa"
 import { HiDocumentMagnifyingGlass, HiMagnifyingGlassPlus } from "react-icons/hi2"
-import { client } from "../../client"
-import { useChangeSettings } from "../../contexts"
-import { Debug, useArch, useDebug, usePlatform, useVersion } from "../../lib"
+import { client } from "@/client/client"
+import { BINARY_NAME, GITHUB_REPO_URL, GITHUB_ISSUES_URL, WEBSITE_DOCS_URL } from "@/client/repo"
+import { useChangeSettings } from "@/contexts"
+import { Debug, useDebug } from "@/lib"
+import { useArch, usePlatform } from "@/lib/systemInfo"
+import { useVersion } from "@/lib/useVersion"
 
 export function StatusBar(boxProps: BoxProps) {
   return (
@@ -99,13 +102,13 @@ function GitHubStar() {
   const iconColor = useStatusBarIconColor()
 
   return (
-    <Tooltip label="Loving DevPod? Give us a star on Github">
+    <Tooltip label="Loving DevPod? Give us a star on GitHub">
       <IconButton
         variant="ghost"
         rounded="full"
         icon={<StarIcon color={iconColor} />}
-        aria-label="Loving DevPod? Give us a star on Github"
-        onClick={() => client.open("https://github.com/loft-sh/devpod")}
+        aria-label="Loving DevPod? Give us a star on GitHub"
+        onClick={() => client.openUrl(GITHUB_REPO_URL)}
       />
     </Tooltip>
   )
@@ -121,7 +124,7 @@ function OSSDocs() {
         rounded="full"
         icon={<Icon as={HiDocumentMagnifyingGlass} color={iconColor} />}
         aria-label="How to DevPod - Docs"
-        onClick={() => client.open("https://devpod.sh/docs")}
+        onClick={() => client.openUrl(WEBSITE_DOCS_URL)}
       />
     </Tooltip>
   )
@@ -137,7 +140,7 @@ function OSSReportIssue() {
         rounded="full"
         icon={<Icon as={FaBug} color={iconColor} />}
         aria-label="Report an Issue"
-        onClick={() => client.open("https://github.com/loft-sh/devpod/issues/new/choose")}
+        onClick={() => client.openUrl(GITHUB_ISSUES_URL)}
       />
     </Tooltip>
   )
@@ -166,7 +169,7 @@ function DebugMenu() {
     const url = new URL(rawLink.replace(/#/g, "?"))
     const workspaceUID = url.searchParams.get("workspace-uid")
     const workspaceID = url.searchParams.get("workspace-id")
-    const host = url.searchParams.get("devpod-pro-host")
+    const host = url.searchParams.get(`${BINARY_NAME}-pro-host`)
     const project = url.searchParams.get("project")
     if (!workspaceUID || !workspaceID || !host || !project) {
       console.error(

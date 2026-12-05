@@ -9,7 +9,7 @@ import (
 
 func WriteFiles(folder string, files map[string]string) error {
 	for file, content := range files {
-		err := os.WriteFile(filepath.Join(folder, file), []byte(content), 0600)
+		err := os.WriteFile(filepath.Join(folder, file), []byte(content), 0o600)
 		if err != nil {
 			return err
 		}
@@ -18,7 +18,7 @@ func WriteFiles(folder string, files map[string]string) error {
 	return nil
 }
 
-func FillTemplate(templateString string, vars interface{}) (string, error) {
+func FillTemplate(templateString string, vars any) (string, error) {
 	t, err := template.New("gotmpl").Parse(templateString)
 	if err != nil {
 		return "", err

@@ -4,8 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/loft-sh/devpod/pkg/dockercredentials"
-	perrors "github.com/pkg/errors"
+	"github.com/skevetter/devpod/pkg/dockercredentials"
 	k8sv1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,7 +23,8 @@ func (k *KubernetesDriver) EnsurePullSecret(
 	}
 
 	dockerCredentials, err := dockercredentials.GetAuthConfig(host)
-	if err != nil || dockerCredentials == nil || dockerCredentials.Username == "" || dockerCredentials.Secret == "" {
+	if err != nil || dockerCredentials == nil || dockerCredentials.Username == "" ||
+		dockerCredentials.Secret == "" {
 		k.Log.Debugf("Couldn't retrieve credentials for registry: %s", host)
 		return false, nil
 	}
@@ -35,7 +35,10 @@ func (k *KubernetesDriver) EnsurePullSecret(
 			return true, nil
 		}
 
-		k.Log.Debugf("Pull secret '%s' already exists, but is outdated. Recreating...", pullSecretName)
+		k.Log.Debugf(
+			"Pull secret '%s' already exists, but is outdated. Recreating...",
+			pullSecretName,
+		)
 		err := k.DeleteSecret(ctx, pullSecretName)
 		if err != nil {
 			return false, err
@@ -56,9 +59,12 @@ func (k *KubernetesDriver) ReadSecretContents(
 	pullSecretName string,
 	host string,
 ) (string, error) {
-	secret, err := k.client.Client().CoreV1().Secrets(k.namespace).Get(ctx, pullSecretName, metav1.GetOptions{})
+	secret, err := k.client.Client().
+		CoreV1().
+		Secrets(k.namespace).
+		Get(ctx, pullSecretName, metav1.GetOptions{})
 	if err != nil {
-		return "", perrors.Wrap(err, "get secret")
+		return "", fmt.Errorf("get secret: %w", err)
 	}
 
 	return DecodeAuthTokenFromPullSecret(secret, host)
@@ -66,20 +72,28 @@ func (k *KubernetesDriver) ReadSecretContents(
 
 func (k *KubernetesDriver) DeleteSecret(
 	ctx context.Context,
-	secretName string) error {
+	secretName string,
+) error {
 	if !k.secretExists(ctx, secretName) {
 		return nil
 	}
 
-	err := k.client.Client().CoreV1().Secrets(k.namespace).Delete(ctx, secretName, metav1.DeleteOptions{})
+	err := k.client.Client().
+		CoreV1().
+		Secrets(k.namespace).
+		Delete(ctx, secretName, metav1.DeleteOptions{})
 	if err != nil && !kerrors.IsNotFound(err) {
-		return perrors.Wrap(err, "delete secret")
+		return fmt.Errorf("delete secret: %w", err)
 	}
 
 	return nil
 }
 
-func (k *KubernetesDriver) shouldRecreateSecret(ctx context.Context, dockerCredentials *dockercredentials.Credentials, pullSecretName, host string) bool {
+func (k *KubernetesDriver) shouldRecreateSecret(
+	ctx context.Context,
+	dockerCredentials *dockercredentials.Credentials,
+	pullSecretName, host string,
+) bool {
 	existingAuthToken, err := k.ReadSecretContents(ctx, pullSecretName, host)
 	if err != nil {
 		return true
@@ -91,7 +105,10 @@ func (k *KubernetesDriver) secretExists(
 	ctx context.Context,
 	secretName string,
 ) bool {
-	_, err := k.client.Client().CoreV1().Secrets(k.namespace).Get(ctx, secretName, metav1.GetOptions{})
+	_, err := k.client.Client().
+		CoreV1().
+		Secrets(k.namespace).
+		Get(ctx, secretName, metav1.GetOptions{})
 	return err == nil
 }
 
@@ -105,7 +122,7 @@ func (k *KubernetesDriver) createPullSecret(
 
 	encodedSecretData, err := PreparePullSecretData(dockerCredentials.ServerURL, authToken, email)
 	if err != nil {
-		return perrors.Wrap(err, "prepare pull secret data")
+		return fmt.Errorf("prepare pull secret data: %w", err)
 	}
 
 	_, err = k.client.Client().CoreV1().Secrets(k.namespace).Create(ctx, &k8sv1.Secret{
@@ -118,7 +135,7 @@ func (k *KubernetesDriver) createPullSecret(
 		},
 	}, metav1.CreateOptions{})
 	if err != nil {
-		return perrors.Wrap(err, "create pull secret")
+		return fmt.Errorf("create pull secret: %w", err)
 	}
 
 	return nil

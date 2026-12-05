@@ -1,9 +1,9 @@
 package jetbrains
 
 import (
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/ide"
-	"github.com/loft-sh/log"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/ide"
+	"github.com/skevetter/log"
 )
 
 const (
@@ -28,8 +28,18 @@ var RiderOptions = ide.Options{
 	},
 }
 
-func NewRiderServer(userName string, values map[string]config.OptionValue, log log.Logger) *GenericJetBrainsServer {
-	amd64Download, arm64Download := getDownloadURLs(RiderOptions, values, RiderProductCode, RiderDownloadAmd64Template, RiderDownloadArm64Template)
+func NewRiderServer(
+	userName string,
+	values map[string]config.OptionValue,
+	log log.Logger,
+) *GenericJetBrainsServer {
+	amd64Download, arm64Download := getDownloadURLs(
+		RiderOptions,
+		values,
+		RiderProductCode,
+		RiderDownloadAmd64Template,
+		RiderDownloadArm64Template,
+	)
 	return newGenericServer(userName, &GenericOptions{
 		ID:            "rider",
 		DisplayName:   "Rider",

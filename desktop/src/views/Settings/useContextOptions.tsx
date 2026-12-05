@@ -1,12 +1,13 @@
 import { Code, Link, Switch } from "@chakra-ui/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo } from "react"
-import { client } from "../../client"
-import { QueryKeys } from "../../queryKeys"
-import { TContextOptionName } from "../../types"
+import { client } from "@/client"
+import { GITHUB_RELEASES_URL, WEBSITE_DOCS_URL } from "@/client/repo"
+import { QueryKeys } from "@/queryKeys"
+import { TContextOptionName } from "@/types"
 import { ClearableInput } from "./ClearableInput"
 
-const DEFAULT_DEVPOD_AGENT_URL = "https://github.com/loft-sh/devpod/releases/latest/download/"
+const DEFAULT_DEVPOD_AGENT_URL = `${GITHUB_RELEASES_URL}/latest/download/`
 
 export function useContextOptions() {
   const queryClient = useQueryClient()
@@ -86,7 +87,7 @@ export function useTelemetryOption() {
         Telemetry plays an important role in improving DevPod for everyone.{" "}
         <strong>We never collect any actual values, only anonymized metadata!</strong> For an
         in-depth explanation, please refer to the{" "}
-        <Link onClick={() => client.open("https://devpod.sh/docs/other-topics/telemetry")}>
+        <Link onClick={() => client.openUrl(`${WEBSITE_DOCS_URL}/other-topics/telemetry`)}>
           documentation
         </Link>
       </>
@@ -143,6 +144,129 @@ export function useGitCredentialsForwardingOption() {
 
   const helpText = useMemo(
     () => <>Enable to forward your local HTTPS based git credentials to workspaces</>,
+    []
+  )
+
+  return { input, helpText }
+}
+
+export function useGitSSHSignatureForwardingOption() {
+  const { options, updateOption } = useContextOptions()
+
+  const input = useMemo(
+    () => (
+      <Switch
+        isChecked={options?.GIT_SSH_SIGNATURE_FORWARDING.value === "true"}
+        onChange={(e) =>
+          updateOption({
+            option: "GIT_SSH_SIGNATURE_FORWARDING",
+            value: e.target.checked.toString(),
+          })
+        }
+      />
+    ),
+    [options?.GIT_SSH_SIGNATURE_FORWARDING.value, updateOption]
+  )
+
+  const helpText = useMemo(
+    () => (
+      <>Enable to automatically detect SSH signature Git settings and inject SSH signature helper</>
+    ),
+    []
+  )
+
+  return { input, helpText }
+}
+
+export function useSSHStrictHostKeyCheckingOption() {
+  const { options, updateOption } = useContextOptions()
+
+  const input = useMemo(
+    () => (
+      <Switch
+        isChecked={options?.SSH_STRICT_HOST_KEY_CHECKING.value === "true"}
+        onChange={(e) =>
+          updateOption({
+            option: "SSH_STRICT_HOST_KEY_CHECKING",
+            value: e.target.checked.toString(),
+          })
+        }
+      />
+    ),
+    [options?.SSH_STRICT_HOST_KEY_CHECKING.value, updateOption]
+  )
+
+  const helpText = useMemo(() => <>Enable strict SSH host key checking for all operations</>, [])
+
+  return { input, helpText }
+}
+
+export function useSSHAddPrivateKeysOption() {
+  const { options, updateOption } = useContextOptions()
+
+  const input = useMemo(
+    () => (
+      <Switch
+        isChecked={options?.SSH_ADD_PRIVATE_KEYS.value === "true"}
+        onChange={(e) =>
+          updateOption({
+            option: "SSH_ADD_PRIVATE_KEYS",
+            value: e.target.checked.toString(),
+          })
+        }
+      />
+    ),
+    [options?.SSH_ADD_PRIVATE_KEYS.value, updateOption]
+  )
+
+  const helpText = useMemo(() => <>Enable to automatically add SSH keys to the SSH agent</>, [])
+
+  return { input, helpText }
+}
+
+export function useSSHAgentForwardingOption() {
+  const { options, updateOption } = useContextOptions()
+
+  const input = useMemo(
+    () => (
+      <Switch
+        isChecked={options?.SSH_AGENT_FORWARDING.value === "true"}
+        onChange={(e) =>
+          updateOption({
+            option: "SSH_AGENT_FORWARDING",
+            value: e.target.checked.toString(),
+          })
+        }
+      />
+    ),
+    [options?.SSH_AGENT_FORWARDING.value, updateOption]
+  )
+
+  const helpText = useMemo(() => <>Enable SSH agent forwarding by default into workspaces</>, [])
+
+  return { input, helpText }
+}
+
+export function useGPGAgentForwardingOption() {
+  const { options, updateOption } = useContextOptions()
+
+  const input = useMemo(
+    () => (
+      <Switch
+        isChecked={options?.GPG_AGENT_FORWARDING.value === "true"}
+        onChange={(e) =>
+          updateOption({
+            option: "GPG_AGENT_FORWARDING",
+            value: e.target.checked.toString(),
+          })
+        }
+      />
+    ),
+    [options?.GPG_AGENT_FORWARDING.value, updateOption]
+  )
+
+  const helpText = useMemo(
+    () => <>Enable GPG agent forwarding by default for SSH connections</>,
     []
   )
 

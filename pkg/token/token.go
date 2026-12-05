@@ -3,9 +3,9 @@ package token
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 
-	"github.com/loft-sh/devpod/pkg/ssh"
-	"github.com/pkg/errors"
+	"github.com/skevetter/devpod/pkg/ssh"
 )
 
 type Token struct {
@@ -17,13 +17,13 @@ func GetDevPodToken() (string, error) {
 	// get host key
 	hostKey, err := ssh.GetDevPodHostKey()
 	if err != nil {
-		return "", errors.Wrap(err, "generate host key")
+		return "", fmt.Errorf("generate host key: %w", err)
 	}
 
 	// get public key
 	publicKey, err := ssh.GetDevPodPublicKey()
 	if err != nil {
-		return "", errors.Wrap(err, "generate key pair")
+		return "", fmt.Errorf("generate key pair: %w", err)
 	}
 
 	return buildToken(hostKey, publicKey)

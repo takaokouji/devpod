@@ -10,10 +10,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/loft-sh/log"
-
-	devssh "github.com/loft-sh/devpod/pkg/ssh"
 	"github.com/sirupsen/logrus"
+	devssh "github.com/skevetter/devpod/pkg/ssh"
+	"github.com/skevetter/log"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -25,13 +24,13 @@ type GPGConf struct {
 }
 
 func IsGpgTunnelRunning(
-	user string,
 	ctx context.Context,
+	user string,
 	client *ssh.Client,
 	log log.Logger,
 ) bool {
 	writer := log.ErrorStreamOnly().Writer(logrus.InfoLevel, false)
-	defer writer.Close()
+	defer func() { _ = writer.Close() }()
 
 	command := "gpg -K"
 	if user != "" && user != "root" {
@@ -40,7 +39,12 @@ func IsGpgTunnelRunning(
 
 	// capture the output, if it's empty it means we don't have gpg-forwarding
 	var out bytes.Buffer
-	err := devssh.Run(ctx, client, command, nil, &out, writer, nil)
+	err := devssh.Run(ctx, devssh.RunOptions{
+		Client:  client,
+		Command: command,
+		Stdout:  &out,
+		Stderr:  writer,
+	})
 
 	return err == nil && len(out.Bytes()) > 1
 }
@@ -66,13 +70,13 @@ func (g *GPGConf) ImportGpgKey() error {
 	}
 
 	go func() {
-		defer stdin.Close()
+		defer func() { _ = stdin.Close() }()
 		_, _ = stdin.Write(g.PublicKey)
 	}()
 
 	out, err := gpgImportCmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("import gpg public key: %s %w", out, err)
+		return fmt.Errorf("import gpg public key: %s: %w", out, err)
 	}
 
 	return nil
@@ -87,7 +91,7 @@ func (g *GPGConf) ImportOwnerTrust() error {
 	}
 
 	go func() {
-		defer stdin.Close()
+		defer func() { _ = stdin.Close() }()
 		_, _ = stdin.Write(g.OwnerTrust)
 	}()
 
@@ -114,7 +118,7 @@ func (g *GPGConf) SetupGpgConf() error {
 		if err != nil {
 			return err
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 
 		if _, err := f.WriteString("use-agent\n"); err != nil {
 			return err

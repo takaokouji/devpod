@@ -4,10 +4,10 @@ import (
 	"context"
 	"regexp"
 
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/devcontainer/graph"
-	"github.com/loft-sh/devpod/pkg/types"
-	"github.com/loft-sh/log"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/devcontainer/graph"
+	"github.com/skevetter/devpod/pkg/types"
+	"github.com/skevetter/log"
 )
 
 const (
@@ -28,7 +28,10 @@ func ResolveDefaultValue(val string, resolvedOptions map[string]string) string {
 	})
 }
 
-func ResolveDefaultValues(vals map[string]string, resolvedOptions map[string]string) map[string]string {
+func ResolveDefaultValues(
+	vals map[string]string,
+	resolvedOptions map[string]string,
+) map[string]string {
 	ret := make(map[string]string)
 	for k, v := range vals {
 		resolvedValue := ResolveDefaultValue(v, resolvedOptions)
@@ -60,7 +63,12 @@ type Resolver struct {
 
 type Option func(r *Resolver)
 
-func New(userOptions map[string]string, extraValues map[string]string, logger log.Logger, opts ...Option) *Resolver {
+func New(
+	userOptions map[string]string,
+	extraValues map[string]string,
+	logger log.Logger,
+	opts ...Option,
+) *Resolver {
 	if userOptions == nil {
 		userOptions = map[string]string{}
 	}
@@ -117,7 +125,7 @@ func (r *Resolver) Resolve(
 
 	// create a new graph, which we resolve from top to bottom, where a child represents an
 	// option that is dependent on the parent. Parents will be resolved first.
-	r.graph = graph.NewGraphOf(graph.NewNode[*types.Option](rootID, nil), "provider option")
+	r.graph = graph.NewGraph[*types.Option]()
 	err := addOptionsToGraph(r.graph, mergedOptionDefinitions, optionValues)
 	if err != nil {
 		return nil, nil, err
@@ -131,7 +139,7 @@ func (r *Resolver) Resolve(
 
 	// find out new dynamic options
 	newDynamicDefinitions := config.OptionDefinitions{}
-	for k, node := range r.graph.Nodes {
+	for k, option := range r.graph.GetNodes() {
 		if k == rootID || optionDefinitions[k] != nil {
 			continue
 		}
@@ -139,7 +147,7 @@ func (r *Resolver) Resolve(
 		// check if someone has the option as children
 		for _, v := range resolvedOptions {
 			if contains(v.Children, k) {
-				newDynamicDefinitions[k] = node.Data
+				newDynamicDefinitions[k] = option
 				break
 			}
 		}
@@ -154,7 +162,11 @@ func (r *Resolver) Resolve(
 
 	// print unused user values
 	if !r.skipRequired {
-		printUnusedUserValues(r.userOptions, mergeMaps(optionDefinitions, newDynamicDefinitions), r.log)
+		printUnusedUserValues(
+			r.userOptions,
+			mergeMaps(optionDefinitions, newDynamicDefinitions),
+			r.log,
+		)
 	}
 
 	return resolvedOptions, newDynamicDefinitions, nil

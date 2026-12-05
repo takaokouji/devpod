@@ -28,7 +28,7 @@ export type TIDE = Readonly<{
   icon: TMaybe<string>
   iconDark: TMaybe<string>
   experimental: TMaybe<boolean>
-  group: TMaybe<"Primary" | "JetBrains" | "Other">
+  group: TMaybe<"Primary" | "Browser" | "JetBrains" | "Other">
 }>
 //#endregion
 
@@ -128,6 +128,10 @@ export type TConfigureProviderConfig = Readonly<{
 export type TProviderManager = Readonly<{
   remove: TRunnable<TWithProviderID> &
     Pick<UseMutationResult, "status" | "error"> & { target: TWithProviderID | undefined }
+  rename: TRunnable<{ oldProviderID: string; newProviderID: string }> &
+    Pick<UseMutationResult, "status" | "error"> & {
+      target: { oldProviderID: string; newProviderID: string } | undefined
+    }
 }>
 export type TCheckProviderUpdateResult = Readonly<{
   updateAvailable: boolean
@@ -199,6 +203,10 @@ export const SUPPORTED_IDES = [
   "jupyternotebook",
   "fleet",
   "windsurf",
+  "antigravity",
+  "bob",
+  "vscode-web",
+  "code-server",
 ] as const
 export type TSupportedIDE = (typeof SUPPORTED_IDES)[number]
 export type TImportWorkspaceConfig = Readonly<{
@@ -219,6 +227,11 @@ export type TContextOptionName =
   | "TELEMETRY"
   | "SSH_INJECT_DOCKER_CREDENTIALS"
   | "SSH_INJECT_GIT_CREDENTIALS"
+  | "GIT_SSH_SIGNATURE_FORWARDING"
+  | "GPG_AGENT_FORWARDING"
+  | "SSH_STRICT_HOST_KEY_CHECKING"
+  | "SSH_ADD_PRIVATE_KEYS"
+  | "SSH_AGENT_FORWARDING"
 export type TContextOption = Readonly<{
   name: TContextOptionName
   description: string | null | undefined

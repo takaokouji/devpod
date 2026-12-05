@@ -8,23 +8,21 @@ import (
 	"sort"
 	"time"
 
-	"github.com/loft-sh/devpod/cmd/flags"
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/log"
-	"github.com/loft-sh/log/table"
-	"github.com/pkg/errors"
+	"github.com/skevetter/devpod/cmd/flags"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/devpod/pkg/table"
 	"github.com/spf13/cobra"
 )
 
-// ListCmd holds the configuration
+// ListCmd holds the configuration.
 type ListCmd struct {
 	*flags.GlobalFlags
 
 	Output string
 }
 
-// NewListCmd creates a new destroy command
+// NewListCmd creates a new list command.
 func NewListCmd(flags *flags.GlobalFlags) *cobra.Command {
 	cmd := &ListCmd{
 		GlobalFlags: flags,
@@ -33,16 +31,17 @@ func NewListCmd(flags *flags.GlobalFlags) *cobra.Command {
 		Use:     "list",
 		Aliases: []string{"ls"},
 		Short:   "Lists existing machines",
-		RunE: func(_ *cobra.Command, args []string) error {
-			return cmd.Run(context.Background())
+		RunE: func(cobraCmd *cobra.Command, args []string) error {
+			return cmd.Run(cobraCmd.Context())
 		},
 	}
 
-	listCmd.Flags().StringVar(&cmd.Output, "output", "plain", "The output format to use. Can be json or plain")
+	listCmd.Flags().
+		StringVar(&cmd.Output, "output", "plain", "The output format to use. Can be json or plain")
 	return listCmd
 }
 
-// Run runs the command logic
+// Run runs the command logic.
 func (cmd *ListCmd) Run(ctx context.Context) error {
 	devPodConfig, err := config.LoadConfig(cmd.Context, cmd.Provider)
 	if err != nil {
@@ -59,12 +58,16 @@ func (cmd *ListCmd) Run(ctx context.Context) error {
 		return err
 	}
 
-	if cmd.Output == "plain" {
+	switch cmd.Output {
+	case "plain":
 		tableEntries := [][]string{}
 		for _, entry := range entries {
-			machineConfig, err := provider.LoadMachineConfig(devPodConfig.DefaultContext, entry.Name())
+			machineConfig, err := provider.LoadMachineConfig(
+				devPodConfig.DefaultContext,
+				entry.Name(),
+			)
 			if err != nil {
-				return errors.Wrap(err, "load machine config")
+				return fmt.Errorf("load machine config: %w", err)
 			}
 
 			tableEntries = append(tableEntries, []string{
@@ -77,17 +80,20 @@ func (cmd *ListCmd) Run(ctx context.Context) error {
 			return tableEntries[i][0] < tableEntries[j][0]
 		})
 
-		table.PrintTable(log.Default, []string{
+		table.Print([]string{
 			"Name",
 			"Provider",
 			"Age",
 		}, tableEntries)
-	} else if cmd.Output == "json" {
+	case "json":
 		tableEntries := []*provider.Machine{}
 		for _, entry := range entries {
-			machineConfig, err := provider.LoadMachineConfig(devPodConfig.DefaultContext, entry.Name())
+			machineConfig, err := provider.LoadMachineConfig(
+				devPodConfig.DefaultContext,
+				entry.Name(),
+			)
 			if err != nil {
-				return errors.Wrap(err, "load machine config")
+				return fmt.Errorf("load machine config: %w", err)
 			}
 
 			tableEntries = append(tableEntries, machineConfig)
@@ -100,8 +106,11 @@ func (cmd *ListCmd) Run(ctx context.Context) error {
 			return err
 		}
 		fmt.Print(string(out))
-	} else {
-		return fmt.Errorf("unexpected output format, choose either json or plain. Got %s", cmd.Output)
+	default:
+		return fmt.Errorf(
+			"unexpected output format, choose either json or plain. Got %s",
+			cmd.Output,
+		)
 	}
 
 	return nil

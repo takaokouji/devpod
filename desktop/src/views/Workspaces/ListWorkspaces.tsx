@@ -5,8 +5,8 @@ import { useProviders, useWorkspaceStore, useWorkspaces } from "@/contexts"
 import { removeWorkspaceAction, stopWorkspaceAction } from "@/contexts/DevPodContext/workspaces"
 import { Stack3D } from "@/icons"
 import { exists, useSelection, useSortWorkspaces } from "@/lib"
-import { DEFAULT_SORT_WORKSPACE_MODE } from "@/lib/useSortWorkspaces"
-import { Routes } from "@/routes"
+import { DEFAULT_SORT_WORKSPACE_MODE } from "@/lib/sortWorkspaceConstants"
+import { Routes } from "@/routes.constants"
 import { TProvider, TProviderID, TWorkspace } from "@/types"
 import {
   Box,
@@ -28,7 +28,7 @@ import {
 import { useCallback, useEffect, useId, useMemo, useState } from "react"
 import { useNavigate } from "react-router"
 import { WorkspaceCard } from "./WorkspaceCard"
-import { RECOMMENDED_PROVIDER_SOURCES } from "../../constants"
+import { RECOMMENDED_PROVIDER_SOURCES } from "@/constants"
 
 type TWorkspacesInfo = Readonly<{
   workspaceCards: TWorkspace[]
@@ -236,7 +236,7 @@ function getProviderIcon(provider: TProvider, colorMode: ColorMode): string | un
   )
   if (maybeProviderSource) {
     if (colorMode === "dark") {
-      return maybeProviderSource.imageDarkMode ?? maybeProviderSource.image
+      return (maybeProviderSource as any).imageDarkMode ?? maybeProviderSource.image
     }
 
     return maybeProviderSource.image

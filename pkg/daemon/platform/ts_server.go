@@ -6,18 +6,23 @@ import (
 	"net/url"
 	"path/filepath"
 
-	"github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/devpod/pkg/ts"
-	"github.com/loft-sh/log"
 	"github.com/sirupsen/logrus"
-	"tailscale.com/client/tailscale"
+	"github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/devpod/pkg/ts"
+	"github.com/skevetter/log"
+	"tailscale.com/client/local"
 	"tailscale.com/envknob"
 	"tailscale.com/ipn/store"
 	"tailscale.com/tsnet"
 	"tailscale.com/types/logger"
 )
 
-func newTSServer(ctx context.Context, host, accessKey, userName, rootDir string, insecure bool, log log.Logger) (*tsnet.Server, *tailscale.LocalClient, error) {
+func newTSServer(
+	ctx context.Context,
+	host, accessKey, userName, rootDir string,
+	insecure bool,
+	log log.Logger,
+) (*tsnet.Server, *local.Client, error) {
 	// Build the platform URL
 	baseUrl := url.URL{
 		Scheme: ts.GetEnvOrDefault("LOFT_TSNET_SCHEME", "https"),

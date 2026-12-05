@@ -10,16 +10,17 @@ import (
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
-	"github.com/loft-sh/devpod/pkg/copy"
-	"github.com/loft-sh/devpod/pkg/devcontainer/config"
-	"github.com/loft-sh/devpod/pkg/devcontainer/graph"
-	"github.com/loft-sh/devpod/pkg/devcontainer/metadata"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
+	"github.com/skevetter/devpod/pkg/copy"
+	"github.com/skevetter/devpod/pkg/devcontainer/config"
+	"github.com/skevetter/devpod/pkg/devcontainer/graph"
+	"github.com/skevetter/devpod/pkg/devcontainer/metadata"
+	"github.com/skevetter/log"
 )
 
-var featureSafeIDRegex1 = regexp.MustCompile(`[^\w_]`)
-var featureSafeIDRegex2 = regexp.MustCompile(`^[\d_]+`)
+var (
+	featureSafeIDRegex1 = regexp.MustCompile(`[^\w_]`)
+	featureSafeIDRegex2 = regexp.MustCompile(`^[\d_]+`)
+)
 
 const FEATURE_BASE_DOCKERFILE = `
 FROM $_DEV_CONTAINERS_BASE_IMAGE AS dev_containers_target_stage
@@ -51,15 +52,27 @@ type BuildInfo struct {
 	BuildArgs               map[string]string
 }
 
-func GetExtendedBuildInfo(ctx *config.SubstitutionContext, imageBuildInfo *config.ImageBuildInfo, target string, devContainerConfig *config.SubstitutedConfig, log log.Logger, forceBuild bool) (*ExtendedBuildInfo, error) {
+func GetExtendedBuildInfo(
+	ctx *config.SubstitutionContext,
+	imageBuildInfo *config.ImageBuildInfo,
+	target string,
+	devContainerConfig *config.SubstitutedConfig,
+	log log.Logger,
+	forceBuild bool,
+) (*ExtendedBuildInfo, error) {
 	features, err := fetchFeatures(devContainerConfig.Config, log, forceBuild)
 	if err != nil {
-		return nil, errors.Wrap(err, "fetch features")
+		return nil, fmt.Errorf("fetch features: %w", err)
 	}
 
-	mergedImageMetadataConfig, err := metadata.GetDevContainerMetadata(ctx, imageBuildInfo.Metadata, devContainerConfig, features)
+	mergedImageMetadataConfig, err := metadata.GetDevContainerMetadata(
+		ctx,
+		imageBuildInfo.Metadata,
+		devContainerConfig,
+		features,
+	)
 	if err != nil {
-		return nil, errors.Wrap(err, "get dev container metadata")
+		return nil, fmt.Errorf("get dev container metadata: %w", err)
 	}
 
 	marshalled, err := json.Marshal(mergedImageMetadataConfig.Raw)
@@ -76,7 +89,15 @@ func GetExtendedBuildInfo(ctx *config.SubstitutionContext, imageBuildInfo *confi
 	}
 
 	contextPath := config.GetContextPath(devContainerConfig.Config)
-	buildInfo, err := getFeatureBuildOptions(contextPath, imageBuildInfo, target, features)
+	effectiveImageBuildInfo := *imageBuildInfo
+	effectiveImageBuildInfo.Metadata = mergedImageMetadataConfig
+
+	buildInfo, err := getFeatureBuildOptions(
+		contextPath,
+		&effectiveImageBuildInfo,
+		target,
+		features,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -89,8 +110,17 @@ func GetExtendedBuildInfo(ctx *config.SubstitutionContext, imageBuildInfo *confi
 	}, nil
 }
 
-func getFeatureBuildOptions(contextPath string, imageBuildInfo *config.ImageBuildInfo, target string, features []*config.FeatureSet) (*BuildInfo, error) {
-	containerUser, remoteUser := findContainerUsers(imageBuildInfo.Metadata, "", imageBuildInfo.User)
+func getFeatureBuildOptions(
+	contextPath string,
+	imageBuildInfo *config.ImageBuildInfo,
+	target string,
+	features []*config.FeatureSet,
+) (*BuildInfo, error) {
+	containerUser, remoteUser := findContainerUsers(
+		imageBuildInfo.Metadata,
+		"",
+		imageBuildInfo.User,
+	)
 
 	// copy features
 	featureFolder := filepath.Join(contextPath, config.DevPodContextFeatureFolder)
@@ -100,14 +130,22 @@ func getFeatureBuildOptions(contextPath string, imageBuildInfo *config.ImageBuil
 	}
 
 	// write devcontainer-features.builtin.env, its important to have a terminating \n here as we append to that file later
-	err = os.WriteFile(filepath.Join(featureFolder, "devcontainer-features.builtin.env"), []byte(`_CONTAINER_USER=`+containerUser+`
-_REMOTE_USER=`+remoteUser+"\n"), 0600)
+	err = os.WriteFile(
+		filepath.Join(featureFolder, "devcontainer-features.builtin.env"),
+		[]byte(`_CONTAINER_USER=`+containerUser+`
+_REMOTE_USER=`+remoteUser+"\n"),
+		0o600,
+	)
 	if err != nil {
 		return nil, err
 	}
 
 	// prepare dockerfile
-	dockerfileContent := strings.ReplaceAll(FEATURE_BASE_DOCKERFILE, "#{featureLayer}", getFeatureLayers(containerUser, remoteUser, features))
+	dockerfileContent := strings.ReplaceAll(
+		FEATURE_BASE_DOCKERFILE,
+		"#{featureLayer}",
+		getFeatureLayers(containerUser, remoteUser, features),
+	)
 	// get build syntax from Dockerfile or use default
 	syntax := "docker.io/docker/dockerfile:1.4"
 	if imageBuildInfo.Dockerfile != nil && imageBuildInfo.Dockerfile.Syntax != "" {
@@ -134,29 +172,38 @@ func copyFeaturesToDestination(features []*config.FeatureSet, targetDir string) 
 	_ = os.RemoveAll(targetDir)
 	for i, feature := range features {
 		featureDir := filepath.Join(targetDir, strconv.Itoa(i))
-		err := os.MkdirAll(featureDir, 0755)
+		// #nosec G301 -- TODO Consider using a more secure permission setting and ownership if needed.
+		err := os.MkdirAll(featureDir, 0o755)
 		if err != nil {
 			return err
 		}
 
 		err = copy.Directory(feature.Folder, featureDir)
 		if err != nil {
-			return errors.Wrapf(err, "copy feature %s", feature.ConfigID)
+			return fmt.Errorf("copy feature %s: %w", feature.ConfigID, err)
 		}
 
 		// copy feature folder
 		envPath := filepath.Join(featureDir, "devcontainer-features.env")
 		variables := getFeatureEnvVariables(feature.Config, feature.Options)
-		err = os.WriteFile(envPath, []byte(strings.Join(variables, "\n")), 0600)
+		err = os.WriteFile(envPath, []byte(strings.Join(variables, "\n")), 0o600)
 		if err != nil {
-			return errors.Wrapf(err, "write variables of feature %s", feature.ConfigID)
+			return fmt.Errorf("write variables of feature %s: %w", feature.ConfigID, err)
 		}
 
 		installWrapperPath := filepath.Join(featureDir, "devcontainer-features-install.sh")
-		installWrapperContent := getFeatureInstallWrapperScript(feature.ConfigID, feature.Config, variables)
-		err = os.WriteFile(installWrapperPath, []byte(installWrapperContent), 0600)
+		installWrapperContent := getFeatureInstallWrapperScript(
+			feature.ConfigID,
+			feature.Config,
+			variables,
+		)
+		err = os.WriteFile(installWrapperPath, []byte(installWrapperContent), 0o600)
 		if err != nil {
-			return errors.Wrapf(err, "write install wrapper script for feature %s", feature.ConfigID)
+			return fmt.Errorf(
+				"write install wrapper script for feature %s: %w",
+				feature.ConfigID,
+				err,
+			)
 		}
 	}
 
@@ -164,7 +211,12 @@ func copyFeaturesToDestination(features []*config.FeatureSet, targetDir string) 
 }
 
 func getFeatureSafeID(featureID string) string {
-	return strings.ToUpper(featureSafeIDRegex2.ReplaceAllString(featureSafeIDRegex1.ReplaceAllString(featureID, "_"), "_"))
+	return strings.ToUpper(
+		featureSafeIDRegex2.ReplaceAllString(
+			featureSafeIDRegex1.ReplaceAllString(featureID, "_"),
+			"_",
+		),
+	)
 }
 
 func getFeatureLayers(containerUser, remoteUser string, features []*config.FeatureSet) string {
@@ -198,7 +250,10 @@ func generateContainerEnvs(feature *config.FeatureSet) string {
 	return strings.Join(result, "\n")
 }
 
-func findContainerUsers(baseImageMetadata *config.ImageMetadataConfig, composeServiceUser, imageUser string) (string, string) {
+func findContainerUsers(
+	baseImageMetadata *config.ImageMetadataConfig,
+	composeServiceUser, imageUser string,
+) (string, string) {
 	reversed := config.ReverseSlice(baseImageMetadata.Config)
 	containerUser := ""
 	remoteUser := ""
@@ -228,40 +283,151 @@ func findContainerUsers(baseImageMetadata *config.ImageMetadataConfig, composeSe
 	return containerUser, remoteUser
 }
 
-func fetchFeatures(devContainerConfig *config.DevContainerConfig, log log.Logger, forceBuild bool) ([]*config.FeatureSet, error) {
-	featureSets := []*config.FeatureSet{}
-	for featureID, featureOptions := range devContainerConfig.Features {
-		featureFolder, err := ProcessFeatureID(featureID, devContainerConfig, log, forceBuild)
-		if err != nil {
-			return nil, errors.Wrap(err, "process feature "+featureID)
-		}
-
-		// parse feature
-		log.Debugf("Parse dev container feature in %s", featureFolder)
-		featureConfig, err := config.ParseDevContainerFeature(featureFolder)
-		if err != nil {
-			return nil, errors.Wrap(err, "parse feature "+featureID)
-		}
-
-		// add to return array
-		featureSets = append(featureSets, &config.FeatureSet{
-			ConfigID: NormalizeFeatureID(featureID),
-			Folder:   featureFolder,
-			Config:   featureConfig,
-			Options:  featureOptions,
-		})
+func fetchFeatures(
+	devContainerConfig *config.DevContainerConfig,
+	log log.Logger,
+	forceBuild bool,
+) ([]*config.FeatureSet, error) {
+	processor := &featureProcessor{
+		devContainerConfig: devContainerConfig,
+		log:                log,
+		forceBuild:         forceBuild,
 	}
 
-	// compute order here
-	featureSets, err := computeFeatureOrder(devContainerConfig, featureSets)
+	userFeatures, err := getUserFeatures(processor, devContainerConfig)
 	if err != nil {
-		return nil, errors.Wrap(err, "compute feature order")
+		return nil, err
+	}
+
+	allFeatures, err := resolveDependencies(processor, userFeatures)
+	if err != nil {
+		return nil, fmt.Errorf("resolve dependencies: %w", err)
+	}
+
+	featureSets := make([]*config.FeatureSet, 0, len(allFeatures))
+	for _, featureSet := range allFeatures {
+		featureSets = append(featureSets, featureSet)
+	}
+
+	featureSets, err = getSortedFeatureSets(devContainerConfig, featureSets)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get sorted feature sets: %w", err)
 	}
 
 	return featureSets, nil
 }
 
-func NormalizeFeatureID(featureID string) string {
+func getUserFeatures(
+	processor *featureProcessor,
+	devContainerConfig *config.DevContainerConfig,
+) (map[string]*config.FeatureSet, error) {
+	userFeatures := map[string]*config.FeatureSet{}
+	for featureID, featureOptions := range devContainerConfig.Features {
+		featureSet, err := processor.processFeature(featureID, featureOptions)
+		if err != nil {
+			return nil, fmt.Errorf("process feature %s: %w", featureID, err)
+		}
+		userFeatures[featureSet.ConfigID] = featureSet
+	}
+	return userFeatures, nil
+}
+
+type featureProcessor struct {
+	devContainerConfig *config.DevContainerConfig
+	log                log.Logger
+	forceBuild         bool
+}
+
+func (p *featureProcessor) processFeature(
+	featureID string,
+	featureOptions any,
+) (*config.FeatureSet, error) {
+	featureFolder, err := ProcessFeatureID(featureID, p.devContainerConfig, p.log, p.forceBuild)
+	if err != nil {
+		return nil, fmt.Errorf("process feature ID %s: %w", featureID, err)
+	}
+
+	p.log.Debugf("parse dev container feature in %s", featureFolder)
+	featureConfig, err := config.ParseDevContainerFeature(featureFolder)
+	if err != nil {
+		return nil, fmt.Errorf("parse feature: %w", err)
+	}
+
+	return &config.FeatureSet{
+		ConfigID: normalizeFeatureID(featureID),
+		Folder:   featureFolder,
+		Config:   featureConfig,
+		Options:  featureOptions,
+	}, nil
+}
+
+type featureDependencyResolver struct {
+	features  map[string]*config.FeatureSet
+	resolved  map[string]*config.FeatureSet
+	visiting  map[string]bool
+	processor *featureProcessor
+}
+
+func (r *featureDependencyResolver) resolveFeatureDependency(
+	featureID string,
+	featureSet *config.FeatureSet,
+) error {
+	if r.resolved[featureID] != nil {
+		return nil // Already resolved
+	}
+
+	if r.visiting[featureID] {
+		return fmt.Errorf("circular dependency detected involving feature %s", featureID)
+	}
+
+	r.visiting[featureID] = true
+	defer func() { r.visiting[featureID] = false }()
+
+	for depID, depOptions := range featureSet.Config.DependsOn {
+		normalizedDepID := normalizeFeatureID(depID)
+		depFeatureSet, exists := r.features[normalizedDepID]
+		if !exists {
+			r.processor.log.Debugf("installing dependency feature %s", depID)
+			var err error
+			depFeatureSet, err = r.processor.processFeature(depID, depOptions)
+			if err != nil {
+				return fmt.Errorf("failed to resolve dependency %s: %w", depID, err)
+			}
+			r.features[normalizedDepID] = depFeatureSet
+		}
+
+		err := r.resolveFeatureDependency(normalizedDepID, depFeatureSet)
+		if err != nil {
+			return err
+		}
+	}
+
+	r.resolved[featureID] = featureSet
+	return nil
+}
+
+func resolveDependencies(
+	processor *featureProcessor,
+	features map[string]*config.FeatureSet,
+) (map[string]*config.FeatureSet, error) {
+	resolver := &featureDependencyResolver{
+		features:  features,
+		resolved:  make(map[string]*config.FeatureSet),
+		visiting:  make(map[string]bool),
+		processor: processor,
+	}
+
+	for featureID, featureSet := range features {
+		err := resolver.resolveFeatureDependency(featureID, featureSet)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return resolver.resolved, nil
+}
+
+func normalizeFeatureID(featureID string) string {
 	ref, err := name.ParseReference(featureID)
 	if err != nil {
 		return featureID
@@ -275,83 +441,158 @@ func NormalizeFeatureID(featureID string) string {
 	return ref.String()
 }
 
-func computeFeatureOrder(devContainer *config.DevContainerConfig, features []*config.FeatureSet) ([]*config.FeatureSet, error) {
-	if len(devContainer.OverrideFeatureInstallOrder) == 0 {
-		return computeAutomaticFeatureOrder(features)
-	}
-
-	automaticOrder, err := computeAutomaticFeatureOrder(features)
+func getSortedFeatureSets(
+	devContainer *config.DevContainerConfig,
+	featureSets []*config.FeatureSet,
+) ([]*config.FeatureSet, error) {
+	orderedFeatureSets, err := getOrderedFeatureSets(featureSets)
 	if err != nil {
 		return nil, err
 	}
 
-	orderedFeatures := []*config.FeatureSet{}
-	for _, feature := range devContainer.OverrideFeatureInstallOrder {
-		featureID := NormalizeFeatureID(feature)
-
-		// remove from automaticOrder and move to orderedFeatures
-		newAutomaticOrder := []*config.FeatureSet{}
-		for _, featureConfig := range automaticOrder {
-			if featureConfig.ConfigID == featureID {
-				orderedFeatures = append(orderedFeatures, featureConfig)
-				continue
-			}
-
-			newAutomaticOrder = append(newAutomaticOrder, featureConfig)
-		}
-		automaticOrder = newAutomaticOrder
+	if len(devContainer.OverrideFeatureInstallOrder) == 0 {
+		return orderedFeatureSets, nil
 	}
 
-	orderedFeatures = append(orderedFeatures, automaticOrder...)
-	return orderedFeatures, nil
+	return sortFeaturesByOverride(devContainer.OverrideFeatureInstallOrder, orderedFeatureSets), nil
 }
 
-func computeAutomaticFeatureOrder(features []*config.FeatureSet) ([]*config.FeatureSet, error) {
-	g := graph.NewGraph[*config.FeatureSet](graph.NewNode[*config.FeatureSet]("root", nil))
+func sortFeaturesByOverride(
+	overrideOrder []string,
+	featureSets []*config.FeatureSet,
+) []*config.FeatureSet {
+	orderedFeatures := make([]*config.FeatureSet, 0, len(featureSets))
+	seen := make(map[string]bool)
 
-	// build lookup map
-	lookup := map[string]*config.FeatureSet{}
+	for _, overrideFeatureID := range overrideOrder {
+		feature := extractFeatureByID(featureSets, overrideFeatureID)
+		if feature == nil {
+			normalizedID := normalizeFeatureID(overrideFeatureID)
+			feature = extractFeatureByID(featureSets, normalizedID)
+		}
+
+		if feature != nil && !seen[feature.ConfigID] {
+			orderedFeatures = append(orderedFeatures, feature)
+			seen[feature.ConfigID] = true
+		}
+	}
+
+	for _, feature := range featureSets {
+		if !seen[feature.ConfigID] {
+			orderedFeatures = append(orderedFeatures, feature)
+			seen[feature.ConfigID] = true
+		}
+	}
+
+	return orderedFeatures
+}
+
+func extractFeatureByID(features []*config.FeatureSet, featureID string) *config.FeatureSet {
+	for _, feature := range features {
+		if feature.ConfigID == featureID {
+			return feature
+		}
+	}
+	return nil
+}
+
+func containsFeature(features []*config.FeatureSet, featureID string) bool {
+	for _, feature := range features {
+		if feature.ConfigID == featureID {
+			return true
+		}
+	}
+	return false
+}
+
+func getOrderedFeatureSets(features []*config.FeatureSet) ([]*config.FeatureSet, error) {
+	dependencyGraph, err := buildFeatureDependencyGraph(features)
+	if err != nil {
+		return nil, err
+	}
+
+	return dependencyGraph.Sort()
+}
+
+func buildFeatureDependencyGraph(
+	features []*config.FeatureSet,
+) (*graph.Graph[*config.FeatureSet], error) {
+	g := graph.NewGraph[*config.FeatureSet]()
+	featureLookup := buildFeatureLookupMap(features)
+	if err := g.AddNodes(featureLookup); err != nil {
+		return nil, fmt.Errorf("failed to add features: %w", err)
+	}
+
+	for _, feature := range features {
+		if err := addHardDependencies(g, feature, featureLookup); err != nil {
+			return nil, err
+		}
+
+		if err := addSoftDependencies(g, feature, featureLookup); err != nil {
+			return nil, err
+		}
+	}
+
+	return g, nil
+}
+
+func addHardDependencies(
+	g *graph.Graph[*config.FeatureSet],
+	feature *config.FeatureSet,
+	featureLookup map[string]*config.FeatureSet,
+) error {
+	for id := range feature.Config.DependsOn {
+		normalizedID := normalizeFeatureID(id)
+		if _, exists := featureLookup[normalizedID]; exists {
+			if err := g.AddEdge(normalizedID, feature.ConfigID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func addSoftDependencies(
+	g *graph.Graph[*config.FeatureSet],
+	feature *config.FeatureSet,
+	featureLookup map[string]*config.FeatureSet,
+) error {
+	for _, id := range feature.Config.InstallsAfter {
+		normalizedID := normalizeFeatureID(id)
+		if _, exists := featureLookup[normalizedID]; !exists {
+			continue
+		}
+
+		if hasHardDependency(feature, id, normalizedID) {
+			continue // already added as hard dependency
+		}
+
+		if err := g.AddEdge(normalizedID, feature.ConfigID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func buildFeatureLookupMap(features []*config.FeatureSet) map[string]*config.FeatureSet {
+	lookup := make(map[string]*config.FeatureSet, len(features))
 	for _, feature := range features {
 		lookup[feature.ConfigID] = feature
 	}
+	return lookup
+}
 
-	// build graph
-	for _, feature := range features {
-		_, err := g.InsertNodeAt("root", feature.ConfigID, feature)
-		if err != nil {
-			return nil, err
-		}
-
-		// add edges
-		for _, installAfter := range feature.Config.InstallsAfter {
-			installAfterFeature, ok := lookup[installAfter]
-			if !ok {
-				continue
-			}
-
-			// add an edge from feature to installAfterFeature
-			_, err = g.InsertNodeAt(feature.ConfigID, installAfter, installAfterFeature)
-			if err != nil {
-				return nil, err
-			}
+func hasHardDependency(feature *config.FeatureSet, originalID, normalizedID string) bool {
+	if _, ok := feature.Config.DependsOn[originalID]; ok {
+		return true
+	}
+	if _, ok := feature.Config.DependsOn[normalizedID]; ok {
+		return true
+	}
+	for id := range feature.Config.DependsOn {
+		if normalizeFeatureID(id) == normalizedID {
+			return true
 		}
 	}
-
-	// now remove node after node
-	ordered := []*config.FeatureSet{}
-	for {
-		leaf := g.GetNextLeaf(g.Root)
-		if leaf == g.Root {
-			break
-		}
-
-		err := g.RemoveNode(leaf.ID)
-		if err != nil {
-			return nil, err
-		}
-
-		ordered = append(ordered, leaf.Data)
-	}
-
-	return ordered, nil
+	return false
 }

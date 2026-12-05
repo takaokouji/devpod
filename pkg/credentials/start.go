@@ -7,52 +7,57 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/loft-sh/devpod/pkg/agent/tunnel"
-	devpodhttp "github.com/loft-sh/devpod/pkg/http"
-	portpkg "github.com/loft-sh/devpod/pkg/port"
-	"github.com/loft-sh/devpod/pkg/random"
-	"github.com/loft-sh/log"
+	"github.com/skevetter/devpod/pkg/agent/tunnel"
+	devpodhttp "github.com/skevetter/devpod/pkg/http"
+	portpkg "github.com/skevetter/devpod/pkg/port"
+	"github.com/skevetter/devpod/pkg/random"
+	"github.com/skevetter/log"
 )
 
-func StartCredentialsServer(ctx context.Context, cancel context.CancelFunc, client tunnel.TunnelClient, log log.Logger) (int, error) {
+func StartCredentialsServer(
+	ctx context.Context,
+	client tunnel.TunnelClient,
+	log log.Logger,
+) (int, error) {
 	port, err := portpkg.FindAvailablePort(random.InRange(13000, 17000))
 	if err != nil {
 		return 0, err
 	}
 
 	go func() {
-		defer cancel()
-
 		err := RunCredentialsServer(ctx, port, client, log)
 		if err != nil {
-			log.Errorf("Error running git credentials server: %v", err)
+			log.Errorf("error running git credentials server: error=%v", err)
 		}
 	}()
 
-	// wait until credentials server is up
+	if err := waitForServer(ctx, port, log); err != nil {
+		return 0, err
+	}
+	return port, nil
+}
+
+func waitForServer(ctx context.Context, port int, log log.Logger) error {
 	maxWait := time.Second * 4
 	now := time.Now()
-Outer:
 	for {
 		err := PingURL(ctx, "http://localhost:"+strconv.Itoa(port))
 		if err != nil {
 			select {
 			case <-ctx.Done():
-				break Outer
+				return ctx.Err()
 			case <-time.After(time.Second):
 			}
 		} else {
-			log.Debugf("Credentials server started...")
-			break
+			log.Debug("credentials server started")
+			return nil
 		}
 
 		if time.Since(now) > maxWait {
-			log.Debugf("Credentials server didn't start in time...")
-			break
+			log.Debug("credentials server did not start in time")
+			return fmt.Errorf("credentials server did not start in time")
 		}
 	}
-
-	return port, nil
 }
 
 func PingURL(ctx context.Context, url string) error {
@@ -68,7 +73,7 @@ func PingURL(ctx context.Context, url string) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("unexpected status code: %d", resp.StatusCode)

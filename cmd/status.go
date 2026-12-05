@@ -6,18 +6,17 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/loft-sh/devpod/cmd/completion"
-	"github.com/loft-sh/devpod/cmd/flags"
-	client2 "github.com/loft-sh/devpod/pkg/client"
-	"github.com/loft-sh/devpod/pkg/client/clientimplementation"
-	"github.com/loft-sh/devpod/pkg/config"
-	workspace2 "github.com/loft-sh/devpod/pkg/workspace"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
+	"github.com/skevetter/devpod/cmd/completion"
+	"github.com/skevetter/devpod/cmd/flags"
+	client2 "github.com/skevetter/devpod/pkg/client"
+	"github.com/skevetter/devpod/pkg/client/clientimplementation"
+	"github.com/skevetter/devpod/pkg/config"
+	workspace2 "github.com/skevetter/devpod/pkg/workspace"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-// StatusCmd holds the cmd flags
+// StatusCmd holds the cmd flags.
 type StatusCmd struct {
 	*flags.GlobalFlags
 	client2.StatusOptions
@@ -26,7 +25,7 @@ type StatusCmd struct {
 	Timeout string
 }
 
-// NewStatusCmd creates a new command
+// NewStatusCmd creates a new command.
 func NewStatusCmd(flags *flags.GlobalFlags) *cobra.Command {
 	cmd := &StatusCmd{
 		GlobalFlags: flags,
@@ -35,7 +34,10 @@ func NewStatusCmd(flags *flags.GlobalFlags) *cobra.Command {
 		Use:   "status [flags] [workspace-path|workspace-name]",
 		Short: "Shows the status of a workspace",
 		RunE: func(cobraCmd *cobra.Command, args []string) error {
-			_, err := clientimplementation.DecodeOptionsFromEnv(clientimplementation.DevPodFlagsStatus, &cmd.StatusOptions)
+			_, err := clientimplementation.DecodeOptionsFromEnv(
+				config.EnvFlagsStatus,
+				&cmd.StatusOptions,
+			)
 			if err != nil {
 				return fmt.Errorf("decode status options: %w", err)
 			}
@@ -47,7 +49,12 @@ func NewStatusCmd(flags *flags.GlobalFlags) *cobra.Command {
 			}
 
 			logger := log.Default.ErrorStreamOnly()
-			client, err := workspace2.Get(ctx, devPodConfig, args, false, cmd.Owner, false, logger)
+			client, err := workspace2.Get(ctx, workspace2.GetOptions{
+				DevPodConfig: devPodConfig,
+				Args:         args,
+				Owner:        cmd.Owner,
+				Log:          logger,
+			})
 			if err != nil {
 				return err
 			}
@@ -55,23 +62,37 @@ func NewStatusCmd(flags *flags.GlobalFlags) *cobra.Command {
 			return cmd.Run(ctx, client, logger)
 		},
 		ValidArgsFunction: func(rootCmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-			return completion.GetWorkspaceSuggestions(rootCmd, cmd.Context, cmd.Provider, args, toComplete, cmd.Owner, log.Default)
+			return completion.GetWorkspaceSuggestions(
+				rootCmd,
+				cmd.Context,
+				cmd.Provider,
+				args,
+				toComplete,
+				cmd.Owner,
+				log.Default,
+			)
 		},
 	}
 
-	statusCmd.Flags().BoolVar(&cmd.ContainerStatus, "container-status", true, "If enabled shows the workspace container status as well")
+	statusCmd.Flags().
+		BoolVar(&cmd.ContainerStatus, "container-status", true, "If enabled shows the workspace container status as well")
 	statusCmd.Flags().StringVar(&cmd.Output, "output", "plain", "Status shows the workspace status")
-	statusCmd.Flags().StringVar(&cmd.Timeout, "timeout", "30s", "The timeout to wait until the status can be retrieved")
+	statusCmd.Flags().
+		StringVar(&cmd.Timeout, "timeout", "30s", "The timeout to wait until the status can be retrieved")
 	return statusCmd
 }
 
-// Run runs the command logic
-func (cmd *StatusCmd) Run(ctx context.Context, client client2.BaseWorkspaceClient, log log.Logger) error {
+// Run runs the command logic.
+func (cmd *StatusCmd) Run(
+	ctx context.Context,
+	client client2.BaseWorkspaceClient,
+	log log.Logger,
+) error {
 	// parse timeout
 	if cmd.Timeout != "" {
 		duration, err := time.ParseDuration(cmd.Timeout)
 		if err != nil {
-			return errors.Wrap(err, "parse --timeout")
+			return fmt.Errorf("parse --timeout: %w", err)
 		}
 
 		var cancel context.CancelFunc
@@ -85,17 +106,34 @@ func (cmd *StatusCmd) Run(ctx context.Context, client client2.BaseWorkspaceClien
 		return err
 	}
 
-	if cmd.Output == "plain" {
-		if instanceStatus == client2.StatusStopped {
-			log.Infof("Workspace '%s' is '%s', you can start it via 'devpod up %s'", client.Workspace(), instanceStatus, client.Workspace())
-		} else if instanceStatus == client2.StatusBusy {
-			log.Infof("Workspace '%s' is '%s', which means its currently unaccessible. This is usually resolved by waiting a couple of minutes", client.Workspace(), instanceStatus)
-		} else if instanceStatus == client2.StatusNotFound {
-			log.Infof("Workspace '%s' is '%s', you can create it via 'devpod up %s'", client.Workspace(), instanceStatus, client.Workspace())
-		} else {
+	switch cmd.Output {
+	case "plain":
+		switch instanceStatus {
+		case client2.StatusStopped:
+			log.Infof(
+				"Workspace '%s' is '%s', you can start it via 'devpod up %s'",
+				client.Workspace(),
+				instanceStatus,
+				client.Workspace(),
+			)
+		case client2.StatusBusy:
+			log.Infof(
+				"Workspace '%s' is '%s', which means its currently unaccessible. "+
+					"This is usually resolved by waiting a couple of minutes",
+				client.Workspace(),
+				instanceStatus,
+			)
+		case client2.StatusNotFound:
+			log.Infof(
+				"Workspace '%s' is '%s', you can create it via 'devpod up %s'",
+				client.Workspace(),
+				instanceStatus,
+				client.Workspace(),
+			)
+		default:
 			log.Infof("Workspace '%s' is '%s'", client.Workspace(), instanceStatus)
 		}
-	} else if cmd.Output == "json" {
+	case "json":
 		out, err := json.Marshal(&client2.WorkspaceStatus{
 			ID:       client.Workspace(),
 			Context:  client.Context(),
@@ -107,8 +145,11 @@ func (cmd *StatusCmd) Run(ctx context.Context, client client2.BaseWorkspaceClien
 		}
 
 		fmt.Print(string(out))
-	} else {
-		return fmt.Errorf("unexpected output format, choose either json or plain. Got %s", cmd.Output)
+	default:
+		return fmt.Errorf(
+			"unexpected output format, choose either json or plain. Got %s",
+			cmd.Output,
+		)
 	}
 
 	return nil

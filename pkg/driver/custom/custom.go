@@ -9,19 +9,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/loft-sh/devpod/pkg/agent"
-	"github.com/loft-sh/devpod/pkg/binaries"
-	"github.com/loft-sh/devpod/pkg/client/clientimplementation"
-	"github.com/loft-sh/devpod/pkg/devcontainer/config"
-	"github.com/loft-sh/devpod/pkg/driver"
-	provider2 "github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/devpod/pkg/types"
-	"github.com/loft-sh/log"
-	"github.com/loft-sh/log/scanner"
 	"github.com/sirupsen/logrus"
+	"github.com/skevetter/devpod/pkg/agent"
+	"github.com/skevetter/devpod/pkg/client/clientimplementation"
+	pkgconfig "github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/devcontainer/config"
+	"github.com/skevetter/devpod/pkg/driver"
+	"github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/devpod/pkg/types"
+	"github.com/skevetter/log"
+	"github.com/skevetter/log/scanner"
 )
 
-func NewCustomDriver(workspaceInfo *provider2.AgentWorkspaceInfo, log log.Logger) driver.Driver {
+func NewCustomDriver(workspaceInfo *provider.AgentWorkspaceInfo, log log.Logger) driver.Driver {
 	return &customDriver{
 		log:           log,
 		workspaceInfo: workspaceInfo,
@@ -33,13 +33,16 @@ var _ driver.Driver = (*customDriver)(nil)
 type customDriver struct {
 	log log.Logger
 
-	workspaceInfo *provider2.AgentWorkspaceInfo
+	workspaceInfo *provider.AgentWorkspaceInfo
 }
 
-// FindDevContainer returns a running devcontainer details
-func (c *customDriver) FindDevContainer(ctx context.Context, workspaceId string) (*config.ContainerDetails, error) {
+// FindDevContainer returns a running devcontainer details.
+func (c *customDriver) FindDevContainer(
+	ctx context.Context,
+	workspaceId string,
+) (*config.ContainerDetails, error) {
 	writer := c.log.Writer(logrus.InfoLevel, false)
-	defer writer.Close()
+	defer func() { _ = writer.Close() }()
 
 	// run command
 	stdout := &bytes.Buffer{}
@@ -70,8 +73,14 @@ func (c *customDriver) FindDevContainer(ctx context.Context, workspaceId string)
 	return containerDetails, nil
 }
 
-// CommandDevContainer runs the given command inside the devcontainer
-func (c *customDriver) CommandDevContainer(ctx context.Context, workspaceId, user, command string, stdin io.Reader, stdout io.Writer, stderr io.Writer) error {
+// CommandDevContainer runs the given command inside the devcontainer.
+func (c *customDriver) CommandDevContainer(
+	ctx context.Context,
+	workspaceId, user, command string,
+	stdin io.Reader,
+	stdout io.Writer,
+	stderr io.Writer,
+) error {
 	// run command
 	err := c.runCommand(
 		ctx,
@@ -94,10 +103,10 @@ func (c *customDriver) CommandDevContainer(ctx context.Context, workspaceId, use
 	return nil
 }
 
-// TargetArchitecture returns the architecture of the container runtime. e.g. amd64 or arm64
+// TargetArchitecture returns the architecture of the container runtime. e.g. amd64 or arm64.
 func (c *customDriver) TargetArchitecture(ctx context.Context, workspaceId string) (string, error) {
 	writer := c.log.Writer(logrus.InfoLevel, false)
-	defer writer.Close()
+	defer func() { _ = writer.Close() }()
 
 	// run command
 	stdout := &bytes.Buffer{}
@@ -119,16 +128,19 @@ func (c *customDriver) TargetArchitecture(ctx context.Context, workspaceId strin
 	// parse stdout
 	targetArchitecture := strings.ToLower(strings.TrimSpace(stdout.String()))
 	if targetArchitecture != "amd64" && targetArchitecture != "arm64" {
-		return "", fmt.Errorf("invalid target architecture %s, expected either arm64 or amd64", targetArchitecture)
+		return "", fmt.Errorf(
+			"invalid target architecture %s, expected either arm64 or amd64",
+			targetArchitecture,
+		)
 	}
 
 	return targetArchitecture, nil
 }
 
-// DeleteDevContainer deletes the devcontainer
+// DeleteDevContainer deletes the devcontainer.
 func (c *customDriver) DeleteDevContainer(ctx context.Context, workspaceId string) error {
 	writer := c.log.Writer(logrus.InfoLevel, false)
-	defer writer.Close()
+	defer func() { _ = writer.Close() }()
 
 	// run command
 	err := c.runCommand(
@@ -149,10 +161,10 @@ func (c *customDriver) DeleteDevContainer(ctx context.Context, workspaceId strin
 	return nil
 }
 
-// StartDevContainer starts the devcontainer
+// StartDevContainer starts the devcontainer.
 func (c *customDriver) StartDevContainer(ctx context.Context, workspaceId string) error {
 	writer := c.log.Writer(logrus.InfoLevel, false)
-	defer writer.Close()
+	defer func() { _ = writer.Close() }()
 
 	// run command
 	err := c.runCommand(
@@ -173,10 +185,10 @@ func (c *customDriver) StartDevContainer(ctx context.Context, workspaceId string
 	return nil
 }
 
-// StopDevContainer stops the devcontainer
+// StopDevContainer stops the devcontainer.
 func (c *customDriver) StopDevContainer(ctx context.Context, workspaceId string) error {
 	writer := c.log.Writer(logrus.InfoLevel, false)
-	defer writer.Close()
+	defer func() { _ = writer.Close() }()
 
 	// run command
 	err := c.runCommand(
@@ -197,8 +209,12 @@ func (c *customDriver) StopDevContainer(ctx context.Context, workspaceId string)
 	return nil
 }
 
-// RunDevContainer runs a devcontainer
-func (c *customDriver) RunDevContainer(ctx context.Context, workspaceId string, options *driver.RunOptions) error {
+// RunDevContainer runs a devcontainer.
+func (c *customDriver) RunDevContainer(
+	ctx context.Context,
+	workspaceId string,
+	options *driver.RunOptions,
+) error {
 	out, err := json.Marshal(options)
 	if err != nil {
 		return fmt.Errorf("marshal run options: %w", err)
@@ -206,7 +222,7 @@ func (c *customDriver) RunDevContainer(ctx context.Context, workspaceId string, 
 
 	done := make(chan struct{})
 	reader, writer := io.Pipe()
-	defer writer.Close()
+	defer func() { _ = writer.Close() }()
 	go func() {
 		scan := scanner.NewScanner(reader)
 		for scan.Scan() {
@@ -231,7 +247,7 @@ func (c *customDriver) RunDevContainer(ctx context.Context, workspaceId string, 
 	)
 	if err != nil {
 		// close writer, wait for logging to flush and shut down
-		writer.Close()
+		_ = writer.Close()
 		select {
 		case <-done:
 		// forcibly shut down after 1 second
@@ -243,7 +259,12 @@ func (c *customDriver) RunDevContainer(ctx context.Context, workspaceId string, 
 	return nil
 }
 
-func (c *customDriver) GetDevContainerLogs(ctx context.Context, workspaceID string, stdout io.Writer, stderr io.Writer) error {
+func (c *customDriver) GetDevContainerLogs(
+	ctx context.Context,
+	workspaceID string,
+	stdout io.Writer,
+	stderr io.Writer,
+) error {
 	// run command
 	err := c.runCommand(
 		ctx,
@@ -266,7 +287,7 @@ func (c *customDriver) GetDevContainerLogs(ctx context.Context, workspaceID stri
 var _ driver.ReprovisioningDriver = (*customDriver)(nil)
 
 func (c *customDriver) CanReprovision() bool {
-	return c.workspaceInfo.Agent.Custom.CanReprovision == "true"
+	return c.workspaceInfo.Agent.Custom.CanReprovision == pkgconfig.BoolTrue
 }
 
 func (c *customDriver) runCommand(
@@ -292,33 +313,55 @@ func (c *customDriver) runCommand(
 	if err != nil {
 		return err
 	}
-	environ = append(environ, provider2.DEVCONTAINER_ID+"="+workspaceId)
+	environ = append(environ, pkgconfig.EnvDevcontainerID+"="+workspaceId)
 	environ = append(environ, extraEnv...)
 
 	// set debug level
 	if log.GetLevel() == logrus.DebugLevel {
-		environ = append(environ, clientimplementation.DevPodDebug+"=true")
+		environ = append(environ, pkgconfig.EnvDebug+"="+pkgconfig.BoolTrue)
 	}
 
 	// run the command
-	return clientimplementation.RunCommand(ctx, command, environ, stdin, stdout, stderr)
+	return clientimplementation.RunCommand(clientimplementation.RunCommandOptions{
+		Ctx:     ctx,
+		Command: command,
+		Environ: environ,
+		Stdin:   stdin,
+		Stdout:  stdout,
+		Stderr:  stderr,
+	})
 }
 
-func ToEnvironWithBinaries(workspace *provider2.AgentWorkspaceInfo, log log.Logger) ([]string, error) {
+func ToEnvironWithBinaries(
+	workspace *provider.AgentWorkspaceInfo,
+	log log.Logger,
+) ([]string, error) {
 	// get binaries dir
 	binariesDir, err := agent.GetAgentBinariesDirFromWorkspaceDir(workspace.Origin)
 	if err != nil {
-		return nil, fmt.Errorf("error getting workspace %s binaries dir: %s %w", workspace.Workspace.ID, workspace.Origin, err)
+		return nil, fmt.Errorf(
+			"error getting workspace %s binaries dir: %s: %w",
+			workspace.Workspace.ID, workspace.Origin, err,
+		)
 	}
 
 	// download binaries
-	agentBinaries, err := binaries.DownloadBinaries(workspace.Agent.Binaries, binariesDir, log)
+	agentBinaries, err := provider.DownloadBinaries(workspace.Agent.Binaries, binariesDir, log)
 	if err != nil {
-		return nil, fmt.Errorf("error downloading workspace %s binaries: %w", workspace.Workspace.ID, err)
+		return nil, fmt.Errorf(
+			"error downloading workspace %s binaries: %w",
+			workspace.Workspace.ID,
+			err,
+		)
 	}
 
 	// get environ
-	environ := provider2.ToEnvironment(workspace.Workspace, workspace.Machine, workspace.Options, nil)
+	environ := provider.ToEnvironment(
+		workspace.Workspace,
+		workspace.Machine,
+		workspace.Options,
+		nil,
+	)
 	for k, v := range agentBinaries {
 		environ = append(environ, k+"="+v)
 	}

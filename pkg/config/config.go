@@ -3,14 +3,14 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
 	"time"
 
-	"github.com/ghodss/yaml"
-	"github.com/loft-sh/devpod/pkg/types"
-	"github.com/pkg/errors"
+	"github.com/skevetter/devpod/pkg/types"
+	"sigs.k8s.io/yaml"
 )
 
 type Config struct {
@@ -80,7 +80,7 @@ type ProviderConfig struct {
 	DynamicOptions OptionDefinitions `json:"dynamicOptions,omitempty"`
 
 	// CreationTimestamp is the timestamp when this provider was added
-	CreationTimestamp types.Time `json:"creationTimestamp,omitempty"`
+	CreationTimestamp types.Time `json:"creationTimestamp"`
 }
 
 type OptionDefinitions = map[string]*types.Option
@@ -150,9 +150,7 @@ func (c *ContextConfig) IDEOptions(ide string) map[string]OptionValue {
 		return retOptions
 	}
 
-	for k, v := range c.IDEs[ide].Options {
-		retOptions[k] = v
-	}
+	maps.Copy(retOptions, c.IDEs[ide].Options)
 	return retOptions
 }
 
@@ -162,9 +160,7 @@ func (c *ContextConfig) ProviderOptions(provider string) map[string]OptionValue 
 		return retOptions
 	}
 
-	for k, v := range c.Providers[provider].Options {
-		retOptions[k] = v
-	}
+	maps.Copy(retOptions, c.Providers[provider].Options)
 	return retOptions
 }
 
@@ -174,9 +170,7 @@ func (c *ContextConfig) DynamicProviderOptionDefinitions(provider string) Option
 		return retOptions
 	}
 
-	for k, v := range c.Providers[provider].DynamicOptions {
-		retOptions[k] = v
-	}
+	maps.Copy(retOptions, c.Providers[provider].DynamicOptions)
 	return retOptions
 }
 
@@ -214,7 +208,7 @@ func LoadConfig(contextOverride string, providerOverride string) (*Config, error
 	configBytes, err := os.ReadFile(configOrigin)
 	if err != nil {
 		if !os.IsNotExist(err) {
-			return nil, errors.Wrap(err, "read config")
+			return nil, fmt.Errorf("read config: %w", err)
 		}
 
 		context := contextOverride
@@ -291,12 +285,12 @@ func SaveConfig(config *Config) error {
 		return err
 	}
 
-	err = os.MkdirAll(filepath.Dir(configOrigin), 0700)
+	err = os.MkdirAll(filepath.Dir(configOrigin), 0o700)
 	if err != nil {
 		return err
 	}
 
-	err = os.WriteFile(configOrigin, out, 0600)
+	err = os.WriteFile(configOrigin, out, 0o600)
 	if err != nil {
 		return err
 	}

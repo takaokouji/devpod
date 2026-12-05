@@ -4,16 +4,16 @@ import (
 	"errors"
 	"io"
 
-	"github.com/loft-sh/devpod/pkg/command"
-	"github.com/loft-sh/log"
-	"github.com/loft-sh/ssh"
 	"github.com/pkg/sftp"
 	"github.com/sirupsen/logrus"
+	"github.com/skevetter/devpod/pkg/command"
+	"github.com/skevetter/log"
+	"github.com/skevetter/ssh"
 )
 
 func sftpHandler(sess ssh.Session, currentUser string, log log.Logger) {
 	writer := log.Writer(logrus.DebugLevel, false)
-	defer writer.Close()
+	defer func() { _ = writer.Close() }()
 
 	user := sess.User()
 	if user == currentUser {
@@ -33,7 +33,7 @@ func sftpHandler(sess ssh.Session, currentUser string, log log.Logger) {
 		log.Debugf("sftp server init error: %s\n", err)
 		return
 	}
-	defer server.Close()
+	defer func() { _ = server.Close() }()
 
 	// serve
 	err = server.Serve()

@@ -2,9 +2,10 @@ package envfile
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 
-	"github.com/loft-sh/log"
+	"github.com/skevetter/log"
 )
 
 var location = "/etc/envfile.json"
@@ -59,9 +60,7 @@ func MergeAndApply(env map[string]string, log log.Logger) {
 	if envFile.Env == nil {
 		envFile.Env = map[string]string{}
 	}
-	for k, v := range env {
-		envFile.Env[k] = v
-	}
+	maps.Copy(envFile.Env, env)
 
 	out, err = json.Marshal(envFile)
 	if err != nil {
@@ -69,7 +68,8 @@ func MergeAndApply(env map[string]string, log log.Logger) {
 		return
 	}
 
-	err = os.WriteFile(location, out, 0666)
+	// #nosec G306 -- TODO Consider using a more secure permission setting and ownership if needed.
+	err = os.WriteFile(location, out, 0o666)
 	if err != nil {
 		log.Debugf("Error writing envfile: %v", err)
 		return

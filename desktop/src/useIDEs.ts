@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query"
 import { useMemo } from "react"
-import { client } from "./client"
-import { useSettings } from "./contexts"
-import { QueryKeys } from "./queryKeys"
+import { client } from "@/client"
+import { useSettings } from "@/contexts"
+import { QueryKeys } from "@/queryKeys"
 import { TIDE, TIDEs } from "@/types"
 
 // See pkg/config/ide.go for names
@@ -15,6 +15,10 @@ const CODIUM = "codium"
 const ZED = "zed"
 const RSTUDIO = "rstudio"
 const WINDSURF = "windsurf"
+const ANTIGRAVITY = "antigravity"
+const BOB = "bob"
+const VSCODE_WEB = "vscode-web"
+const CODE_SERVER = "code-server"
 
 export function useIDEs() {
   const idesQuery = useQuery({
@@ -37,6 +41,10 @@ export function useIDEs() {
         if (ide.name === ZED && settings.experimental_zed) return true
         if (ide.name === RSTUDIO && settings.experimental_rstudio) return true
         if (ide.name === WINDSURF && settings.experimental_windsurf) return true
+        if (ide.name === ANTIGRAVITY && settings.experimental_antigravity) return true
+        if (ide.name === BOB && settings.experimental_bob) return true
+        if (ide.name === VSCODE_WEB && settings.experimental_vscodeWeb) return true
+        if (ide.name === CODE_SERVER && settings.experimental_codeServer) return true
 
         return false
       }),

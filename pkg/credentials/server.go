@@ -3,6 +3,7 @@ package credentials
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -10,13 +11,12 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/loft-sh/devpod/pkg/agent/tunnel"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
+	"github.com/skevetter/devpod/pkg/agent/tunnel"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/log"
 )
 
 const DefaultPort = "12049"
-const CredentialsServerPortEnv = "DEVPOD_CREDENTIALS_SERVER_PORT"
 
 func RunCredentialsServer(
 	ctx context.Context,
@@ -25,32 +25,33 @@ func RunCredentialsServer(
 	log log.Logger,
 ) error {
 	var handler http.Handler = http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		log.Debugf("Incoming client connection at %s", request.URL.Path)
-		if request.URL.Path == "/git-credentials" {
+		log.Debugf("incoming client connection: path=%s", request.URL.Path)
+		switch request.URL.Path {
+		case "/git-credentials":
 			err := handleGitCredentialsRequest(ctx, writer, request, client, log)
 			if err != nil {
 				http.Error(writer, err.Error(), http.StatusInternalServerError)
 				return
 			}
-		} else if request.URL.Path == "/docker-credentials" {
+		case "/docker-credentials":
 			err := handleDockerCredentialsRequest(ctx, writer, request, client, log)
 			if err != nil {
 				http.Error(writer, err.Error(), http.StatusInternalServerError)
 				return
 			}
-		} else if request.URL.Path == "/git-ssh-signature" {
+		case "/git-ssh-signature":
 			err := handleGitSSHSignatureRequest(ctx, writer, request, client, log)
 			if err != nil {
 				http.Error(writer, err.Error(), http.StatusInternalServerError)
 				return
 			}
-		} else if request.URL.Path == "/loft-platform-credentials" {
+		case "/loft-platform-credentials":
 			err := handleLoftPlatformCredentialsRequest(ctx, writer, request, client, log)
 			if err != nil {
 				http.Error(writer, err.Error(), http.StatusInternalServerError)
 			}
-		} else if request.URL.Path == "/gpg-public-keys" {
-			err := handleGPGPublicKeysRequest(ctx, writer, request, client, log)
+		case "/gpg-public-keys":
+			err := handleGPGPublicKeysRequest(ctx, writer, client, log)
 			if err != nil {
 				http.Error(writer, err.Error(), http.StatusInternalServerError)
 			}
@@ -62,7 +63,7 @@ func RunCredentialsServer(
 
 	errChan := make(chan error, 1)
 	go func() {
-		log.Debugf("Credentials server started on port %d...", port)
+		log.Debugf("credentials server started: port=%v", port)
 
 		// always returns error. ErrServerClosed on graceful close
 		if err := srv.ListenAndServe(); err != http.ErrServerClosed {
@@ -82,7 +83,7 @@ func RunCredentialsServer(
 }
 
 func GetPort() (int, error) {
-	strPort := cmp.Or(os.Getenv(CredentialsServerPortEnv), DefaultPort)
+	strPort := cmp.Or(os.Getenv(config.EnvCredentialsServerPort), DefaultPort)
 	port, err := strconv.Atoi(strPort)
 	if err != nil {
 		return 0, fmt.Errorf("convert port %s: %w", strPort, err)
@@ -91,95 +92,135 @@ func GetPort() (int, error) {
 	return port, nil
 }
 
-func handleDockerCredentialsRequest(ctx context.Context, writer http.ResponseWriter, request *http.Request, client tunnel.TunnelClient, log log.Logger) error {
+func handleDockerCredentialsRequest(
+	ctx context.Context,
+	writer http.ResponseWriter,
+	request *http.Request,
+	client tunnel.TunnelClient,
+	log log.Logger,
+) error {
 	out, err := io.ReadAll(request.Body)
 	if err != nil {
-		return errors.Wrap(err, "read request body")
+		return fmt.Errorf("read request body: %w", err)
 	}
 
-	log.Debugf("Received docker credentials post data: %s", string(out))
+	log.Debugf("received docker credentials post data: bytes=%d", len(out))
 	response, err := client.DockerCredentials(ctx, &tunnel.Message{Message: string(out)})
 	if err != nil {
-		return errors.Wrap(err, "get docker credentials response")
+		return fmt.Errorf("get docker credentials response: %w", err)
 	}
 
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(response.Message))
-	log.Debugf("Successfully wrote back %d bytes", len(response.Message))
+	log.Debugf("wrote docker credentials response: bytes=%v", len(response.Message))
 	return nil
 }
 
-func handleGitCredentialsRequest(ctx context.Context, writer http.ResponseWriter, request *http.Request, client tunnel.TunnelClient, log log.Logger) error {
+func handleGitCredentialsRequest(
+	ctx context.Context,
+	writer http.ResponseWriter,
+	request *http.Request,
+	client tunnel.TunnelClient,
+	log log.Logger,
+) error {
 	out, err := io.ReadAll(request.Body)
 	if err != nil {
-		return errors.Wrap(err, "read request body")
+		return fmt.Errorf("read request body: %w", err)
 	}
 
-	log.Debugf("Received git credentials post data: %s", string(out))
+	log.Debugf("received git credentials post data: bytes=%d", len(out))
 	response, err := client.GitCredentials(ctx, &tunnel.Message{Message: string(out)})
 	if err != nil {
-		log.Debugf("Error receiving git credentials: %v", err)
-		return errors.Wrap(err, "get git credentials response")
+		log.Debugf("error receiving git credentials: error=%v", err)
+		return fmt.Errorf("get git credentials response: %w", err)
 	}
 
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(response.Message))
-	log.Debugf("Successfully wrote back %d bytes", len(response.Message))
+	log.Debugf("wrote git credentials response: bytes=%v", len(response.Message))
 	return nil
 }
 
-func handleGitSSHSignatureRequest(ctx context.Context, writer http.ResponseWriter, request *http.Request, client tunnel.TunnelClient, log log.Logger) error {
+func handleGitSSHSignatureRequest(
+	ctx context.Context,
+	writer http.ResponseWriter,
+	request *http.Request,
+	client tunnel.TunnelClient,
+	log log.Logger,
+) error {
 	out, err := io.ReadAll(request.Body)
 	if err != nil {
-		return errors.Wrap(err, "read request body")
+		log.Errorf("error reading git SSH signature request body: %v", err)
+		writer.Header().Set("Content-Type", "application/json")
+		writer.WriteHeader(http.StatusInternalServerError)
+		errJSON, _ := json.Marshal(
+			map[string]string{"error": fmt.Sprintf("read request body: %v", err)},
+		)
+		_, _ = writer.Write(errJSON)
+		return nil
 	}
 
-	log.Debugf("Received git ssh signature post data: %s", string(out))
+	log.Debugf("received git SSH signature post data: bytes=%d", len(out))
 	response, err := client.GitSSHSignature(ctx, &tunnel.Message{Message: string(out)})
 	if err != nil {
-		log.Errorf("Error receiving git ssh signature: %w", err)
-		return errors.Wrap(err, "get git ssh signature")
+		log.Errorf("error receiving git SSH signature: error=%v", err)
+		writer.Header().Set("Content-Type", "application/json")
+		writer.WriteHeader(http.StatusInternalServerError)
+		errJSON, _ := json.Marshal(map[string]string{"error": err.Error()})
+		_, _ = writer.Write(errJSON)
+		return nil // error already written to response
 	}
 
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(response.Message))
-	log.Debugf("Successfully wrote back %d bytes", len(response.Message))
+	log.Debugf("wrote git SSH signature response: bytes=%v", len(response.Message))
 	return nil
 }
 
-func handleLoftPlatformCredentialsRequest(ctx context.Context, writer http.ResponseWriter, request *http.Request, client tunnel.TunnelClient, log log.Logger) error {
+func handleLoftPlatformCredentialsRequest(
+	ctx context.Context,
+	writer http.ResponseWriter,
+	request *http.Request,
+	client tunnel.TunnelClient,
+	log log.Logger,
+) error {
 	out, err := io.ReadAll(request.Body)
 	if err != nil {
-		return errors.Wrap(err, "read request body")
+		return fmt.Errorf("read request body: %w", err)
 	}
 
-	log.Debugf("Received loft platform credentials post data: %s", string(out))
+	log.Debugf("received loft platform credentials post data: bytes=%d", len(out))
 	response, err := client.LoftConfig(ctx, &tunnel.Message{Message: string(out)})
 	if err != nil {
-		log.Errorf("Error receiving platform credentials: %w", err)
-		return errors.Wrap(err, "get platform credentials")
+		log.Errorf("error receiving platform credentials: error=%v", err)
+		return fmt.Errorf("get platform credentials: %w", err)
 	}
 
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(response.Message))
-	log.Debugf("Successfully wrote back %d bytes", len(response.Message))
+	log.Debugf("wrote platform credentials response: bytes=%v", len(response.Message))
 	return nil
 }
 
-func handleGPGPublicKeysRequest(ctx context.Context, writer http.ResponseWriter, request *http.Request, client tunnel.TunnelClient, log log.Logger) error {
+func handleGPGPublicKeysRequest(
+	ctx context.Context,
+	writer http.ResponseWriter,
+	client tunnel.TunnelClient,
+	log log.Logger,
+) error {
 	response, err := client.GPGPublicKeys(ctx, &tunnel.Message{})
 	if err != nil {
-		log.Errorf("Error receiving gpg public keys: %w", err)
-		return errors.Wrap(err, "get gpg public keys")
+		log.Errorf("error receiving GPG public keys: error=%v", err)
+		return fmt.Errorf("get gpg public keys: %w", err)
 	}
 
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(response.Message))
-	log.Debugf("Successfully wrote back %d bytes", len(response.Message))
+	log.Debugf("wrote GPG public keys response: bytes=%v", len(response.Message))
 	return nil
 }

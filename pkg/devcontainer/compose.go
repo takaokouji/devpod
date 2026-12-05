@@ -13,14 +13,13 @@ import (
 
 	composetypes "github.com/compose-spec/compose-go/v2/types"
 	"github.com/joho/godotenv"
-	"github.com/loft-sh/devpod/pkg/compose"
-	"github.com/loft-sh/devpod/pkg/devcontainer/config"
-	"github.com/loft-sh/devpod/pkg/devcontainer/feature"
-	"github.com/loft-sh/devpod/pkg/devcontainer/metadata"
-	"github.com/loft-sh/devpod/pkg/dockerfile"
-	"github.com/loft-sh/devpod/pkg/driver"
-	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
+	"github.com/skevetter/devpod/pkg/compose"
+	"github.com/skevetter/devpod/pkg/devcontainer/config"
+	"github.com/skevetter/devpod/pkg/devcontainer/feature"
+	"github.com/skevetter/devpod/pkg/devcontainer/metadata"
+	"github.com/skevetter/devpod/pkg/dockerfile"
+	"github.com/skevetter/devpod/pkg/driver"
 	"gopkg.in/yaml.v2"
 )
 
@@ -28,12 +27,40 @@ const (
 	ConfigFilesLabel                = "com.docker.compose.project.config_files"
 	FeaturesBuildOverrideFilePrefix = "docker-compose.devcontainer.build"
 	FeaturesStartOverrideFilePrefix = "docker-compose.devcontainer.containerFeatures"
+	readOnlyMountOption             = "readonly"
 )
+
+type composeProjectFiles struct {
+	composeFiles      []string
+	envFiles          []string
+	composeGlobalArgs []string
+}
+
+type composeBuildInfo struct {
+	imageBuildInfo     *config.ImageBuildInfo
+	dockerfileContents string
+	buildTarget        string
+}
+
+type composeExtendResult struct {
+	buildImageName       string
+	composeBuildFilePath string
+	imageMetadata        *config.ImageMetadataConfig
+	metadataLabel        string
+}
+
+type persistedFileResult struct {
+	foundLabel bool
+	fileExists bool
+	filePath   string
+}
 
 func (r *runner) composeHelper() (*compose.ComposeHelper, error) {
 	dockerDriver, ok := r.Driver.(driver.DockerDriver)
 	if !ok {
-		return nil, fmt.Errorf("docker compose is not supported by this provider, please choose a different one")
+		return nil, fmt.Errorf(
+			"docker compose is not supported by this provider, please choose a different one",
+		)
 	}
 
 	return dockerDriver.ComposeHelper()
@@ -42,20 +69,20 @@ func (r *runner) composeHelper() (*compose.ComposeHelper, error) {
 func (r *runner) stopDockerCompose(ctx context.Context, projectName string) error {
 	composeHelper, err := r.composeHelper()
 	if err != nil {
-		return errors.Wrap(err, "find docker compose")
+		return fmt.Errorf("find docker compose: %w", err)
 	}
 
 	parsedConfig, _, err := r.getSubstitutedConfig(r.WorkspaceConfig.CLIOptions)
 	if err != nil {
-		return errors.Wrap(err, "get parsed config")
+		return fmt.Errorf("get parsed config: %w", err)
 	}
 
-	_, _, composeGlobalArgs, err := r.dockerComposeProjectFiles(parsedConfig)
+	projFiles, err := r.dockerComposeProjectFiles(parsedConfig)
 	if err != nil {
-		return errors.Wrap(err, "get compose/env files")
+		return fmt.Errorf("get compose/env files: %w", err)
 	}
 
-	err = composeHelper.Stop(ctx, projectName, composeGlobalArgs)
+	err = composeHelper.Stop(ctx, projectName, projFiles.composeGlobalArgs)
 	if err != nil {
 		return err
 	}
@@ -66,20 +93,20 @@ func (r *runner) stopDockerCompose(ctx context.Context, projectName string) erro
 func (r *runner) deleteDockerCompose(ctx context.Context, projectName string) error {
 	composeHelper, err := r.composeHelper()
 	if err != nil {
-		return errors.Wrap(err, "find docker compose")
+		return fmt.Errorf("find docker compose: %w", err)
 	}
 
 	parsedConfig, _, err := r.getSubstitutedConfig(r.WorkspaceConfig.CLIOptions)
 	if err != nil {
-		return errors.Wrap(err, "get parsed config")
+		return fmt.Errorf("get parsed config: %w", err)
 	}
 
-	_, _, composeGlobalArgs, err := r.dockerComposeProjectFiles(parsedConfig)
+	projFiles, err := r.dockerComposeProjectFiles(parsedConfig)
 	if err != nil {
-		return errors.Wrap(err, "get compose/env files")
+		return fmt.Errorf("get compose/env files: %w", err)
 	}
 
-	err = composeHelper.Remove(ctx, projectName, composeGlobalArgs)
+	err = composeHelper.Remove(ctx, projectName, projFiles.composeGlobalArgs)
 	if err != nil {
 		return err
 	}
@@ -87,15 +114,17 @@ func (r *runner) deleteDockerCompose(ctx context.Context, projectName string) er
 	return nil
 }
 
-func (r *runner) dockerComposeProjectFiles(parsedConfig *config.SubstitutedConfig) ([]string, []string, []string, error) {
+func (r *runner) dockerComposeProjectFiles(
+	parsedConfig *config.SubstitutedConfig,
+) (composeProjectFiles, error) {
 	envFiles, err := r.getEnvFiles()
 	if err != nil {
-		return nil, nil, nil, errors.Wrap(err, "get env files")
+		return composeProjectFiles{}, fmt.Errorf("get env files: %w", err)
 	}
 
 	composeFiles, err := r.getDockerComposeFilePaths(parsedConfig, envFiles)
 	if err != nil {
-		return nil, nil, nil, errors.Wrap(err, "get docker compose file paths")
+		return composeProjectFiles{}, fmt.Errorf("get docker compose file paths: %w", err)
 	}
 
 	var args []string
@@ -107,7 +136,11 @@ func (r *runner) dockerComposeProjectFiles(parsedConfig *config.SubstitutedConfi
 		args = append(args, "--env-file", envFile)
 	}
 
-	return composeFiles, envFiles, args, nil
+	return composeProjectFiles{
+		composeFiles:      composeFiles,
+		envFiles:          envFiles,
+		composeGlobalArgs: args,
+	}, nil
 }
 
 func (r *runner) runDockerCompose(
@@ -119,25 +152,34 @@ func (r *runner) runDockerCompose(
 ) (*config.Result, error) {
 	composeHelper, err := r.composeHelper()
 	if err != nil {
-		return nil, errors.Wrap(err, "find docker compose")
+		return nil, fmt.Errorf("find docker compose: %w", err)
 	}
 
-	composeFiles, envFiles, composeGlobalArgs, err := r.dockerComposeProjectFiles(parsedConfig)
+	projFiles, err := r.dockerComposeProjectFiles(parsedConfig)
 	if err != nil {
-		return nil, errors.Wrap(err, "get compose/env files")
+		return nil, fmt.Errorf("get compose/env files: %w", err)
 	}
+	composeGlobalArgs := projFiles.composeGlobalArgs
 
-	r.Log.Debugf("Loading docker compose project %+v", composeFiles)
-	project, err := compose.LoadDockerComposeProject(ctx, composeFiles, envFiles)
+	r.Log.Debugf("Loading docker compose project %+v", projFiles.composeFiles)
+	project, err := compose.LoadDockerComposeProject(
+		ctx,
+		projFiles.composeFiles,
+		projFiles.envFiles,
+	)
 	if err != nil {
-		return nil, errors.Wrap(err, "load docker compose project")
+		return nil, fmt.Errorf("load docker compose project: %w", err)
 	}
 	project.Name = composeHelper.GetProjectName(r.ID)
 	r.Log.Debugf("Loaded project %s", project.Name)
 
-	containerDetails, err := composeHelper.FindDevContainer(ctx, project.Name, parsedConfig.Config.Service)
+	containerDetails, err := composeHelper.FindDevContainer(
+		ctx,
+		project.Name,
+		parsedConfig.Config.Service,
+	)
 	if err != nil {
-		return nil, errors.Wrap(err, "find dev container")
+		return nil, fmt.Errorf("find dev container: %w", err)
 	}
 
 	// does the container already exist or is it not running?
@@ -174,7 +216,11 @@ func (r *runner) runDockerCompose(
 				r.Log.Errorf("Error starting project: %s", err)
 			} else {
 				// wait for running and get container details
-				details, err := composeHelper.FindDevContainer(ctx, project.Name, parsedConfig.Config.Service)
+				details, err := composeHelper.FindDevContainer(
+					ctx,
+					project.Name,
+					parsedConfig.Config.Service,
+				)
 				if err != nil {
 					r.Log.Errorf("Error finding dev container: %s", err)
 				} else {
@@ -186,30 +232,79 @@ func (r *runner) runDockerCompose(
 
 		// Start container if not running
 		if !didStartProject {
-			containerDetails, err = r.startContainer(ctx, parsedConfig, substitutionContext, project, composeHelper, composeGlobalArgs, containerDetails, options)
+			containerDetails, err = r.startContainer(
+				ctx,
+				parsedConfig,
+				substitutionContext,
+				project,
+				composeHelper,
+				composeGlobalArgs,
+				containerDetails,
+				options,
+			)
 			if err != nil {
-				return nil, errors.Wrap(err, "start container")
+				return nil, fmt.Errorf("start container: %w", err)
 			} else if containerDetails == nil {
 				return nil, fmt.Errorf("couldn't find container after start")
 			}
 		}
 	}
 
-	imageMetadataConfig, err := metadata.GetImageMetadataFromContainer(containerDetails, substitutionContext, r.Log)
+	imageMetadataConfig, err := metadata.GetImageMetadataFromContainer(
+		containerDetails,
+		substitutionContext,
+		r.Log,
+	)
 	if err != nil {
-		return nil, errors.Wrap(err, "get image metadata from container")
+		return nil, fmt.Errorf("get image metadata from container: %w", err)
+	}
+
+	if dockerDriver, ok := r.Driver.(driver.DockerDriver); ok {
+		err = dockerDriver.UpdateContainerUserUID(
+			ctx,
+			r.ID,
+			parsedConfig.Config,
+			r.Log.Writer(logrus.InfoLevel, false),
+		)
+		if err != nil {
+			r.Log.Errorf("failed to update container user UID/GID: error=%v", err)
+			return nil, err
+		}
+	}
+
+	if extraConfig := options.ExtraDevContainerConfig; extraConfig != nil {
+		if imageMetadataConfig == nil {
+			imageMetadataConfig = &config.ImageMetadataConfig{}
+		}
+		config.AddConfigToImageMetadata(extraConfig, imageMetadataConfig)
 	}
 
 	mergedConfig, err := config.MergeConfiguration(parsedConfig.Config, imageMetadataConfig.Config)
 	if err != nil {
-		return nil, errors.Wrap(err, "merge config")
+		return nil, fmt.Errorf("merge config: %w", err)
+	}
+	if err := mergeCLIMounts(mergedConfig, substitutionContext, options.Mounts); err != nil {
+		return nil, err
 	}
 
+	// expose the compose project name inside the container
+	if mergedConfig.RemoteEnv == nil {
+		mergedConfig.RemoteEnv = map[string]string{}
+	}
+	mergedConfig.RemoteEnv["DEVPOD_COMPOSE_PROJECT_NAME"] = project.Name
+	mergedConfig.RemoteEnv["COMPOSE_PROJECT_NAME"] = project.Name
+
 	// setup container
-	return r.setupContainer(ctx, parsedConfig.Raw, containerDetails, mergedConfig, substitutionContext, timeout)
+	return r.setupContainer(ctx, &setupContainerParams{
+		rawConfig:           parsedConfig.Raw,
+		containerDetails:    containerDetails,
+		mergedConfig:        mergedConfig,
+		substitutionContext: substitutionContext,
+		timeout:             timeout,
+	})
 }
 
-// onlyRunServices appends the services defined in .devcontainer.json runServices to the upArgs
+// onlyRunServices appends the services defined in .devcontainer.json runServices to the upArgs.
 func (r *runner) onlyRunServices(upArgs []string, parsedConfig *config.SubstitutedConfig) []string {
 	if len(parsedConfig.Config.RunServices) > 0 {
 		// Run the main devcontainer
@@ -225,7 +320,10 @@ func (r *runner) onlyRunServices(upArgs []string, parsedConfig *config.Substitut
 	return upArgs
 }
 
-func (r *runner) getDockerComposeFilePaths(parsedConfig *config.SubstitutedConfig, envFiles []string) ([]string, error) {
+func (r *runner) getDockerComposeFilePaths(
+	parsedConfig *config.SubstitutedConfig,
+	envFiles []string,
+) ([]string, error) {
 	configFileDir := filepath.Dir(parsedConfig.Config.Origin)
 
 	// Use docker compose files from config
@@ -290,14 +388,17 @@ func (r *runner) startContainer(
 	service := parsedConfig.Config.Service
 	composeService, err := project.GetService(service)
 	if err != nil {
-		return nil, fmt.Errorf("service '%s' configured in devcontainer.json not found in Docker Compose configuration", service)
+		return nil, fmt.Errorf(
+			"service '%s' configured in devcontainer.json not found in Docker Compose configuration",
+			service,
+		)
 	}
 
 	originalImageName := composeService.Image
 	if originalImageName == "" {
 		originalImageName, err = composeHelper.GetDefaultImage(project.Name, service)
 		if err != nil {
-			return nil, errors.Wrap(err, "get default image")
+			return nil, fmt.Errorf("get default image: %w", err)
 		}
 	}
 
@@ -307,62 +408,93 @@ func (r *runner) startContainer(
 		if labels[ConfigFilesLabel] != "" {
 			configFiles := strings.Split(labels[ConfigFilesLabel], ",")
 
-			persistedBuildFileFound, persistedBuildFileExists, persistedBuildFile, err := checkForPersistedFile(configFiles, FeaturesBuildOverrideFilePrefix)
-			if err != nil {
-				return nil, errors.Wrap(err, "check for persisted build override")
-			}
+			persistedBuildFile := checkForPersistedFile(
+				configFiles,
+				FeaturesBuildOverrideFilePrefix,
+			)
 
-			_, persistedStartFileExists, persistedStartFile, err := checkForPersistedFile(configFiles, FeaturesStartOverrideFilePrefix)
-			if err != nil {
-				return nil, errors.Wrap(err, "check for persisted start override")
-			}
+			persistedStartFile := checkForPersistedFile(
+				configFiles,
+				FeaturesStartOverrideFilePrefix,
+			)
 
-			if (persistedBuildFileExists || !persistedBuildFileFound) && persistedStartFileExists {
+			if (persistedBuildFile.fileExists || !persistedBuildFile.foundLabel) &&
+				persistedStartFile.fileExists {
 				didRestoreFromPersistedShare = true
 
-				if persistedBuildFileExists {
-					composeGlobalArgs = append(composeGlobalArgs, "-f", persistedBuildFile)
+				if persistedBuildFile.fileExists {
+					composeGlobalArgs = append(composeGlobalArgs, "-f", persistedBuildFile.filePath)
 				}
 
-				if persistedStartFileExists {
-					composeGlobalArgs = append(composeGlobalArgs, "-f", persistedStartFile)
+				if persistedStartFile.fileExists {
+					composeGlobalArgs = append(composeGlobalArgs, "-f", persistedStartFile.filePath)
 				}
 			}
 		}
 	}
 
 	if container == nil || !didRestoreFromPersistedShare {
-		overrideBuildImageName, overrideComposeBuildFilePath, imageMetadata, metadataLabel, err := r.buildAndExtendDockerCompose(ctx, parsedConfig, substitutionContext, project, composeHelper, &composeService, composeGlobalArgs)
+		extendResult, err := r.buildAndExtendDockerCompose(
+			ctx,
+			parsedConfig,
+			substitutionContext,
+			project,
+			composeHelper,
+			&composeService,
+			composeGlobalArgs,
+		)
 		if err != nil {
-			return nil, errors.Wrap(err, "build and extend docker-compose")
+			return nil, fmt.Errorf("build and extend docker-compose: %w", err)
 		}
 
-		if overrideComposeBuildFilePath != "" {
-			composeGlobalArgs = append(composeGlobalArgs, "-f", overrideComposeBuildFilePath)
+		if extendResult.composeBuildFilePath != "" {
+			composeGlobalArgs = append(composeGlobalArgs, "-f", extendResult.composeBuildFilePath)
 		}
 
-		currentImageName := overrideBuildImageName
+		currentImageName := extendResult.buildImageName
 		if currentImageName == "" {
 			currentImageName = originalImageName
 		}
 
 		imageDetails, err := r.inspectImage(ctx, currentImageName)
 		if err != nil {
-			return nil, errors.Wrap(err, "inspect image")
+			return nil, fmt.Errorf("inspect image: %w", err)
 		}
 
-		mergedConfig, err := config.MergeConfiguration(parsedConfig.Config, imageMetadata.Config)
+		if extraConfig := options.ExtraDevContainerConfig; extraConfig != nil {
+			if extendResult.imageMetadata == nil {
+				extendResult.imageMetadata = &config.ImageMetadataConfig{}
+			}
+			config.AddConfigToImageMetadata(extraConfig, extendResult.imageMetadata)
+		}
+
+		mergedConfig, err := config.MergeConfiguration(
+			parsedConfig.Config,
+			extendResult.imageMetadata.Config,
+		)
 		if err != nil {
-			return nil, errors.Wrap(err, "merge configuration")
+			return nil, fmt.Errorf("merge configuration: %w", err)
+		}
+		if err := mergeCLIMounts(mergedConfig, substitutionContext, options.Mounts); err != nil {
+			return nil, err
 		}
 
 		additionalLabels := map[string]string{
-			metadata.ImageMetadataLabel: metadataLabel,
+			metadata.ImageMetadataLabel: extendResult.metadataLabel,
 			config.UserLabel:            imageDetails.Config.User,
 		}
-		overrideComposeUpFilePath, err := r.extendedDockerComposeUp(parsedConfig, mergedConfig, composeHelper, &composeService, originalImageName, overrideBuildImageName, imageDetails, additionalLabels)
+		overrideComposeUpFilePath, err := r.extendedDockerComposeUp(
+			parsedConfig,
+			mergedConfig,
+			composeHelper,
+			&composeService,
+			originalImageName,
+			extendResult.buildImageName,
+			imageDetails,
+			additionalLabels,
+		)
 		if err != nil {
-			return nil, errors.Wrap(err, "extend docker-compose up")
+			return nil, fmt.Errorf("extend docker-compose up: %w", err)
 		}
 
 		if overrideComposeUpFilePath != "" {
@@ -374,11 +506,11 @@ func (r *runner) startContainer(
 		r.Log.Debugf("Deleting dev container %s due to --recreate", container.ID)
 
 		if err := r.Driver.StopDevContainer(ctx, r.ID); err != nil {
-			return nil, errors.Wrap(err, "stop dev container")
+			return nil, fmt.Errorf("stop dev container: %w", err)
 		}
 
 		if err := r.Driver.DeleteDevContainer(ctx, r.ID); err != nil {
-			return nil, errors.Wrap(err, "delete dev container")
+			return nil, fmt.Errorf("delete dev container: %w", err)
 		}
 	}
 
@@ -392,24 +524,30 @@ func (r *runner) startContainer(
 
 	// start compose
 	writer := r.Log.Writer(logrus.InfoLevel, false)
-	defer writer.Close()
+	defer func() { _ = writer.Close() }()
 	err = composeHelper.Run(ctx, upArgs, nil, writer, writer)
 	if err != nil {
-		return nil, errors.Wrapf(err, "docker-compose run")
+		return nil, fmt.Errorf("docker-compose run: %w", err)
 	}
 
 	// TODO wait for started event?
 	containerDetails, err := composeHelper.FindDevContainer(ctx, project.Name, composeService.Name)
 	if err != nil {
-		return nil, errors.Wrap(err, "find dev container")
+		return nil, fmt.Errorf("find dev container: %w", err)
 	}
 
 	return containerDetails, nil
 }
 
-// prepareComposeBuildInfo modifies a compose project's devcontainer Dockerfile to ensure it can be extended with features
-// If an Image is specified instead of a Build, the metadata from the Image is used to populate the build info
-func (r *runner) prepareComposeBuildInfo(ctx context.Context, subCtx *config.SubstitutionContext, composeService *composetypes.ServiceConfig, buildTarget string) (*config.ImageBuildInfo, string, string, error) {
+// prepareComposeBuildInfo modifies a compose project's devcontainer Dockerfile
+// to ensure it can be extended with features. If an Image is specified instead
+// of a Build, the metadata from the Image is used to populate the build info.
+func (r *runner) prepareComposeBuildInfo(
+	ctx context.Context,
+	subCtx *config.SubstitutionContext,
+	composeService *composetypes.ServiceConfig,
+	buildTarget string,
+) (composeBuildInfo, error) {
 	var dockerFilePath, dockerfileContents string
 	var imageBuildInfo *config.ImageBuildInfo
 	var err error
@@ -418,22 +556,29 @@ func (r *runner) prepareComposeBuildInfo(ctx context.Context, subCtx *config.Sub
 		if path.IsAbs(composeService.Build.Dockerfile) {
 			dockerFilePath = composeService.Build.Dockerfile
 		} else {
-			dockerFilePath = filepath.Join(composeService.Build.Context, composeService.Build.Dockerfile)
+			dockerFilePath = filepath.Join(
+				composeService.Build.Context,
+				composeService.Build.Dockerfile,
+			)
 		}
 
 		originalDockerfile, err := os.ReadFile(dockerFilePath)
 		if err != nil {
-			return nil, "", "", err
+			return composeBuildInfo{}, err
 		}
 
-		// Determine build target, if a multi stage build ensure it is valid and modify the Dockerfile if necessary
+		// Determine build target. If a multi stage build is used, ensure it is
+		// valid and modify the Dockerfile if necessary.
 		originalTarget := composeService.Build.Target
 		if originalTarget != "" {
 			buildTarget = originalTarget
 		} else {
-			lastStageName, modifiedDockerfile, err := dockerfile.EnsureDockerfileHasFinalStageName(string(originalDockerfile), config.DockerfileDefaultTarget)
+			lastStageName, modifiedDockerfile, err := dockerfile.EnsureFinalStageName(
+				string(originalDockerfile),
+				config.DockerfileDefaultTarget,
+			)
 			if err != nil {
-				return nil, "", "", err
+				return composeBuildInfo{}, err
 			}
 
 			buildTarget = lastStageName
@@ -444,20 +589,29 @@ func (r *runner) prepareComposeBuildInfo(ctx context.Context, subCtx *config.Sub
 				dockerfileContents = string(originalDockerfile)
 			}
 		}
-		imageBuildInfo, err = r.getImageBuildInfoFromDockerfile(subCtx, string(originalDockerfile), mappingToMap(composeService.Build.Args), originalTarget)
+		imageBuildInfo, err = r.getImageBuildInfoFromDockerfile(
+			subCtx,
+			string(originalDockerfile),
+			mappingToMap(composeService.Build.Args),
+			originalTarget,
+		)
 		if err != nil {
-			return nil, "", "", err
+			return composeBuildInfo{}, err
 		}
 	} else {
 		imageBuildInfo, err = r.getImageBuildInfoFromImage(ctx, subCtx, composeService.Image)
 		if err != nil {
-			return nil, "", "", err
+			return composeBuildInfo{}, err
 		}
 	}
-	return imageBuildInfo, dockerfileContents, buildTarget, nil
+	return composeBuildInfo{
+		imageBuildInfo:     imageBuildInfo,
+		dockerfileContents: dockerfileContents,
+		buildTarget:        buildTarget,
+	}, nil
 }
 
-// This extends the build information for docker compose containers
+// This extends the build information for docker compose containers.
 func (r *runner) buildAndExtendDockerCompose(
 	ctx context.Context,
 	parsedConfig *config.SubstitutedConfig,
@@ -466,33 +620,66 @@ func (r *runner) buildAndExtendDockerCompose(
 	composeHelper *compose.ComposeHelper,
 	composeService *composetypes.ServiceConfig,
 	globalArgs []string,
-) (string, string, *config.ImageMetadataConfig, string, error) {
+) (composeExtendResult, error) {
 	var dockerFilePath, dockerfileContents, dockerComposeFilePath string
 	var imageBuildInfo *config.ImageBuildInfo
 	var err error
 
-	buildImageName := composeService.Image
-	// If Image is empty then we are building the dev container and use the default name docker-compose uses
-	if buildImageName == "" {
-		buildImageName = fmt.Sprintf("%s-%s", project.Name, composeService.Name)
-	}
 	buildTarget := "dev_container_auto_added_stage_label"
 
 	// Determine base imageName for generated features build
-	imageBuildInfo, dockerfileContents, buildTarget, err = r.prepareComposeBuildInfo(ctx, substitutionContext, composeService, buildTarget)
+	buildInfo, err := r.prepareComposeBuildInfo(
+		ctx,
+		substitutionContext,
+		composeService,
+		buildTarget,
+	)
 	if err != nil {
-		return "", "", nil, "", err
+		return composeExtendResult{}, err
+	}
+	imageBuildInfo = buildInfo.imageBuildInfo
+	dockerfileContents = buildInfo.dockerfileContents
+	buildTarget = buildInfo.buildTarget
+
+	extendImageBuildInfo, err := feature.GetExtendedBuildInfo(
+		substitutionContext,
+		imageBuildInfo,
+		buildTarget,
+		parsedConfig,
+		r.Log,
+		false,
+	)
+	if err != nil {
+		return composeExtendResult{}, err
 	}
 
-	extendImageBuildInfo, err := feature.GetExtendedBuildInfo(substitutionContext, imageBuildInfo, buildTarget, parsedConfig, r.Log, false)
+	hasFeatures := extendImageBuildInfo != nil && extendImageBuildInfo.FeaturesBuildInfo != nil
+	buildImageName, err := composeBuildImageName(
+		composeHelper,
+		project.Name,
+		composeService,
+		hasFeatures,
+	)
 	if err != nil {
-		return "", "", nil, "", err
+		return composeExtendResult{}, err
 	}
 
-	if extendImageBuildInfo != nil && extendImageBuildInfo.FeaturesBuildInfo != nil {
-		// If the dockerfile is empty (because an Image was used) reference that image as the build target after the features / modified contents
+	if hasFeatures {
+		// If the dockerfile is empty (because an Image was used), reference that
+		// image as the build target after the features / modified contents.
 		if dockerfileContents == "" {
-			dockerfileContents = fmt.Sprintf("FROM %s AS %s\n", composeService.Image, buildTarget)
+			if composeService.Image == "" && composeService.Build == nil {
+				return composeExtendResult{}, fmt.Errorf(
+					"compose service %q has no image or build configuration",
+					composeService.Name,
+				)
+			}
+			sanitizedImage := strings.ReplaceAll(
+				strings.ReplaceAll(composeService.Image, "\n", ""),
+				"\r",
+				"",
+			)
+			dockerfileContents = fmt.Sprintf("FROM %s AS %s\n", sanitizedImage, buildTarget)
 		}
 
 		// Write the final Dockerfile with features
@@ -508,20 +695,18 @@ func (r *runner) buildAndExtendDockerCompose(
 			extendedDockerfileContent,
 		)
 
-		defer os.RemoveAll(filepath.Dir(extendedDockerfilePath))
-		err := os.WriteFile(extendedDockerfilePath, []byte(extendedDockerfileContent), 0600)
-		if err != nil {
-			return "", "", nil, "", errors.Wrap(err, "write Dockerfile with features")
-		}
+		defer func() { _ = os.RemoveAll(filepath.Dir(extendedDockerfilePath)) }()
 
 		// Write the final docker-compose referencing the modified Dockerfile or Image
 		dockerComposeFilePath, err = r.extendedDockerComposeBuild(
 			composeService,
+			buildImageName,
 			extendedDockerfilePath,
+			extendedDockerfileContent,
 			extendImageBuildInfo.FeaturesBuildInfo,
 		)
 		if err != nil {
-			return buildImageName, "", nil, "", err
+			return composeExtendResult{buildImageName: buildImageName}, err
 		}
 	}
 
@@ -549,22 +734,35 @@ func (r *runner) buildAndExtendDockerCompose(
 
 	// build image
 	writer := r.Log.Writer(logrus.InfoLevel, false)
-	defer writer.Close()
+	defer func() { _ = writer.Close() }()
 	r.Log.Debugf("Run %s %s", composeHelper.Command, strings.Join(buildArgs, " "))
 	err = composeHelper.Run(ctx, buildArgs, nil, writer, writer)
 	if err != nil {
-		return buildImageName, "", nil, "", err
+		return composeExtendResult{buildImageName: buildImageName}, err
 	}
 
-	imageMetadata, err := metadata.GetDevContainerMetadata(substitutionContext, imageBuildInfo.Metadata, parsedConfig, extendImageBuildInfo.Features)
+	imageMetadata, err := metadata.GetDevContainerMetadata(
+		substitutionContext,
+		imageBuildInfo.Metadata,
+		parsedConfig,
+		extendImageBuildInfo.Features,
+	)
 	if err != nil {
-		return buildImageName, "", nil, "", err
+		return composeExtendResult{buildImageName: buildImageName}, err
 	}
 
-	return buildImageName, dockerComposeFilePath, imageMetadata, extendImageBuildInfo.MetadataLabel, nil
+	return composeExtendResult{
+		buildImageName:       buildImageName,
+		composeBuildFilePath: dockerComposeFilePath,
+		imageMetadata:        imageMetadata,
+		metadataLabel:        extendImageBuildInfo.MetadataLabel,
+	}, nil
 }
 
-func (r *runner) extendedDockerfile(featureBuildInfo *feature.BuildInfo, dockerfilePath, dockerfileContent string) (string, string) {
+func (r *runner) extendedDockerfile(
+	featureBuildInfo *feature.BuildInfo,
+	dockerfilePath, dockerfileContent string,
+) (string, string) {
 	// extra args?
 	finalDockerfilePath := dockerfilePath
 	finalDockerfileContent := dockerfileContent
@@ -572,7 +770,10 @@ func (r *runner) extendedDockerfile(featureBuildInfo *feature.BuildInfo, dockerf
 	// get extended build info
 	if featureBuildInfo != nil {
 		// rewrite dockerfile path
-		finalDockerfilePath = filepath.Join(featureBuildInfo.FeaturesFolder, "Dockerfile-with-features")
+		finalDockerfilePath = filepath.Join(
+			featureBuildInfo.FeaturesFolder,
+			"Dockerfile-with-features",
+		)
 
 		// rewrite dockerfile
 		finalDockerfileContent = dockerfile.RemoveSyntaxVersion(dockerfileContent)
@@ -586,13 +787,135 @@ func (r *runner) extendedDockerfile(featureBuildInfo *feature.BuildInfo, dockerf
 	return finalDockerfilePath, finalDockerfileContent
 }
 
-func (r *runner) extendedDockerComposeBuild(composeService *composetypes.ServiceConfig, dockerFilePath string, featuresBuildInfo *feature.BuildInfo) (string, error) {
+func (r *runner) setBuildPathsForContext(
+	originalContext, dockerFilePath, dockerfileContent, featuresFolder string,
+) (relDockerfilePath string, modifiedDockerfileContent string, err error) {
+	absBuildContext, err := filepath.Abs(originalContext)
+	if err != nil {
+		return "", "", err
+	}
+
+	absDockerFilePath, err := filepath.Abs(dockerFilePath)
+	if err != nil {
+		return "", "", err
+	}
+	relDockerfilePath, err = filepath.Rel(absBuildContext, absDockerFilePath)
+	if err != nil {
+		return "", "", err
+	}
+
+	absFeatureFolder, err := filepath.Abs(featuresFolder)
+	if err != nil {
+		return "", "", err
+	}
+	relFeaturePath, err := filepath.Rel(absBuildContext, absFeatureFolder)
+	if err != nil {
+		return "", "", err
+	}
+
+	// Rewrite COPY/ADD directives that reference the features folder to use the relative path
+	// from the custom build context. This ensures that the features folder is referenced in the
+	// Dockerfile.
+	pattern := regexp.MustCompile(
+		`(COPY|ADD)(\s+)\./` + regexp.QuoteMeta(config.DevPodContextFeatureFolder) + `/`,
+	)
+	modifiedDockerfileContent = pattern.ReplaceAllString(
+		dockerfileContent,
+		"${1}${2}./"+filepath.ToSlash(relFeaturePath)+"/",
+	)
+
+	return relDockerfilePath, modifiedDockerfileContent, nil
+}
+
+type buildContextResult struct {
+	context                 string
+	dockerfilePathInContext string
+	dockerfileContent       string
+}
+
+func (r *runner) extendedDockerComposeBuild(
+	composeService *composetypes.ServiceConfig,
+	buildImageName string,
+	dockerFilePath string,
+	dockerfileContent string,
+	featuresBuildInfo *feature.BuildInfo,
+) (string, error) {
+	result, err := r.prepareBuildContext(
+		composeService, dockerFilePath, dockerfileContent, featuresBuildInfo,
+	)
+	if err != nil {
+		return "", err
+	}
+
+	if err := os.WriteFile(dockerFilePath, []byte(result.dockerfileContent), 0o600); err != nil {
+		return "", err
+	}
+
+	service := r.createComposeService(
+		composeService,
+		buildImageName,
+		result.dockerfilePathInContext,
+		result.context,
+		featuresBuildInfo,
+	)
+	return r.writeComposeFile(service)
+}
+
+func (r *runner) prepareBuildContext(
+	composeService *composetypes.ServiceConfig,
+	dockerFilePath, dockerfileContent string,
+	featuresBuildInfo *feature.BuildInfo,
+) (*buildContextResult, error) {
+	buildContext := filepath.Dir(featuresBuildInfo.FeaturesFolder)
+	relDockerFilePath, err := filepath.Rel(buildContext, dockerFilePath)
+	if err != nil {
+		return nil, err
+	}
+
+	result := &buildContextResult{
+		context:                 buildContext,
+		dockerfilePathInContext: relDockerFilePath,
+		dockerfileContent:       dockerfileContent,
+	}
+
+	if composeService.Build != nil && composeService.Build.Context != "" {
+		relDockerFilePath, modifiedDockerfileContent, err := r.setBuildPathsForContext(
+			composeService.Build.Context,
+			dockerFilePath,
+			dockerfileContent,
+			featuresBuildInfo.FeaturesFolder,
+		)
+		if err != nil {
+			return nil, err
+		}
+		r.Log.Debugf(
+			"modified Dockerfile path in context to %s and content for extended compose build context %s",
+			relDockerFilePath,
+			composeService.Build.Context,
+		)
+		result.context = composeService.Build.Context
+		result.dockerfilePathInContext = relDockerFilePath
+		result.dockerfileContent = modifiedDockerfileContent
+	}
+
+	return result, nil
+}
+
+func (r *runner) createComposeService(
+	composeService *composetypes.ServiceConfig,
+	buildImageName string,
+	dockerfilePathInContext, buildContext string,
+	featuresBuildInfo *feature.BuildInfo,
+) *composetypes.ServiceConfig {
 	service := &composetypes.ServiceConfig{
 		Name: composeService.Name,
 		Build: &composetypes.BuildConfig{
-			Dockerfile: dockerFilePath,
-			Context:    filepath.Dir(featuresBuildInfo.FeaturesFolder),
+			Dockerfile: dockerfilePathInContext,
+			Context:    buildContext,
 		},
+	}
+	if buildImageName != "" {
+		service.Image = stripDigestFromImageRef(buildImageName)
 	}
 
 	if composeService.Build != nil && composeService.Build.Target != "" {
@@ -601,18 +924,38 @@ func (r *runner) extendedDockerComposeBuild(composeService *composetypes.Service
 
 	service.Build.Args = composetypes.NewMappingWithEquals([]string{"BUILDKIT_INLINE_CACHE=1"})
 	for k, v := range featuresBuildInfo.BuildArgs {
-		v := v
 		service.Build.Args[k] = &v
 	}
 
-	project := &composetypes.Project{}
-	project.Services = map[string]composetypes.ServiceConfig{
-		service.Name: *service,
+	return service
+}
+
+func composeBuildImageName(
+	composeHelper *compose.ComposeHelper,
+	projectName string,
+	composeService *composetypes.ServiceConfig,
+	hasFeatures bool,
+) (string, error) {
+	if hasFeatures && composeService.Image != "" && composeService.Build == nil {
+		return composeHelper.GetDefaultImage(projectName, composeService.Name)
+	}
+
+	if composeService.Image != "" {
+		return composeService.Image, nil
+	}
+
+	return composeHelper.GetDefaultImage(projectName, composeService.Name)
+}
+
+func (r *runner) writeComposeFile(service *composetypes.ServiceConfig) (string, error) {
+	project := &composetypes.Project{
+		Services: map[string]composetypes.ServiceConfig{
+			service.Name: *service,
+		},
 	}
 
 	dockerComposeFolder := getDockerComposeFolder(r.WorkspaceConfig.Origin)
-	err := os.MkdirAll(dockerComposeFolder, 0755)
-	if err != nil {
+	if err := os.MkdirAll(dockerComposeFolder, 0o750); err != nil {
 		return "", err
 	}
 
@@ -621,7 +964,10 @@ func (r *runner) extendedDockerComposeBuild(composeService *composetypes.Service
 		return "", err
 	}
 
-	dockerComposePath := filepath.Join(dockerComposeFolder, fmt.Sprintf("%s-%d.yml", FeaturesBuildOverrideFilePrefix, time.Now().Second()))
+	dockerComposePath := filepath.Join(
+		dockerComposeFolder,
+		fmt.Sprintf("%s-%d.yml", FeaturesBuildOverrideFilePrefix, time.Now().Second()),
+	)
 
 	r.Log.Debugf(
 		"Creating docker-compose build %s with content:\n %s",
@@ -629,12 +975,20 @@ func (r *runner) extendedDockerComposeBuild(composeService *composetypes.Service
 		string(dockerComposeData),
 	)
 
-	err = os.WriteFile(dockerComposePath, dockerComposeData, 0600)
-	if err != nil {
+	if err := os.WriteFile(dockerComposePath, dockerComposeData, 0o600); err != nil {
 		return "", err
 	}
 
 	return dockerComposePath, nil
+}
+
+func stripDigestFromImageRef(imageRef string) string {
+	baseRef, _, found := strings.Cut(imageRef, "@")
+	if !found {
+		return imageRef
+	}
+
+	return baseRef
 }
 
 func (r *runner) extendedDockerComposeUp(
@@ -647,19 +1001,31 @@ func (r *runner) extendedDockerComposeUp(
 	imageDetails *config.ImageDetails,
 	additionalLabels map[string]string,
 ) (string, error) {
-	dockerComposeUpProject := r.generateDockerComposeUpProject(parsedConfig, mergedConfig, composeHelper, composeService, originalImageName, overrideImageName, imageDetails, additionalLabels)
+	dockerComposeUpProject := r.generateDockerComposeUpProject(
+		parsedConfig,
+		mergedConfig,
+		composeHelper,
+		composeService,
+		originalImageName,
+		overrideImageName,
+		imageDetails,
+		additionalLabels,
+	)
 	dockerComposeData, err := yaml.Marshal(dockerComposeUpProject)
 	if err != nil {
 		return "", err
 	}
 
 	dockerComposeFolder := getDockerComposeFolder(r.WorkspaceConfig.Origin)
-	err = os.MkdirAll(dockerComposeFolder, 0755)
+	err = os.MkdirAll(dockerComposeFolder, 0o750)
 	if err != nil {
 		return "", err
 	}
 
-	dockerComposePath := filepath.Join(dockerComposeFolder, fmt.Sprintf("%s-%d.yml", FeaturesStartOverrideFilePrefix, time.Now().Second()))
+	dockerComposePath := filepath.Join(
+		dockerComposeFolder,
+		fmt.Sprintf("%s-%d.yml", FeaturesStartOverrideFilePrefix, time.Now().Second()),
+	)
 
 	r.Log.Debugf(
 		"Creating docker-compose up %s with content:\n %s",
@@ -667,11 +1033,23 @@ func (r *runner) extendedDockerComposeUp(
 		string(dockerComposeData),
 	)
 
-	err = os.WriteFile(dockerComposePath, dockerComposeData, 0600)
+	err = os.WriteFile(dockerComposePath, dockerComposeData, 0o600)
 	if err != nil {
 		return "", err
 	}
 	return dockerComposePath, nil
+}
+
+// escapeComposeLabelValue prepares a label value for the generated docker-compose
+// override file. yaml.Marshal already handles all YAML quoting, so the only escaping
+// needed is doubling '$' so docker compose does not interpolate it as a variable
+// reference ('$$' collapses back to '$').
+//
+// It must NOT escape single quotes: doing so previously injected an illegal `\'`
+// into the devcontainer.metadata JSON label, which then failed to parse and caused
+// vscode customizations to be silently dropped (see #770).
+func escapeComposeLabelValue(v string) string {
+	return strings.ReplaceAll(v, "$", "$$")
 }
 
 func (r *runner) generateDockerComposeUpProject(
@@ -716,10 +1094,7 @@ exec "$$@"
 		config.DockerIDLabel: r.ID,
 	}
 	for k, v := range additionalLabels {
-		// Escape $ and ' to prevent substituting local environment variables!
-		label := regexp.MustCompile(`\$`).ReplaceAllString(v, "$$$$")
-		label = regexp.MustCompile(`'`).ReplaceAllString(label, `\'\'`)
-		labels.Add(k, label)
+		labels.Add(k, escapeComposeLabelValue(v))
 	}
 
 	overrideService := &composetypes.ServiceConfig{
@@ -749,25 +1124,14 @@ exec "$$@"
 	}
 
 	gpuSupportEnabled, _ := composeHelper.Docker.GPUSupportEnabled()
-	if parsedConfig.Config.HostRequirements != nil && parsedConfig.Config.HostRequirements.GPU == "true" && gpuSupportEnabled {
-		overrideService.Deploy = &composetypes.DeployConfig{
-			Resources: composetypes.Resources{
-				Reservations: &composetypes.Resource{
-					Devices: []composetypes.DeviceRequest{
-						{
-							Capabilities: []string{"gpu"},
-						},
-					},
-				},
-			},
-		}
-	}
+	r.configureGPUResources(parsedConfig, gpuSupportEnabled, overrideService)
 
 	for _, mount := range mergedConfig.Mounts {
 		overrideService.Volumes = append(overrideService.Volumes, composetypes.ServiceVolumeConfig{
-			Type:   mount.Type,
-			Source: mount.Source,
-			Target: mount.Target,
+			Type:     mount.Type,
+			Source:   mount.Source,
+			Target:   mount.Target,
+			ReadOnly: isReadOnlyMount(mount),
 		})
 	}
 
@@ -797,21 +1161,61 @@ exec "$$@"
 	return project
 }
 
-func checkForPersistedFile(files []string, prefix string) (foundLabel bool, fileExists bool, filePath string, err error) {
+func isReadOnlyMount(mount *config.Mount) bool {
+	for _, option := range mount.Other {
+		if option == readOnlyMountOption || option == "ro" {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *runner) configureGPUResources(
+	parsedConfig *config.SubstitutedConfig,
+	gpuSupportEnabled bool,
+	overrideService *composetypes.ServiceConfig,
+) {
+	if parsedConfig.Config.HostRequirements != nil {
+		enableGPU, warnIfMissing := parsedConfig.Config.HostRequirements.ShouldEnableGPU(
+			gpuSupportEnabled,
+		)
+		if enableGPU {
+			overrideService.Deploy = &composetypes.DeployConfig{
+				Resources: composetypes.Resources{
+					Reservations: &composetypes.Resource{
+						Devices: []composetypes.DeviceRequest{
+							{
+								Capabilities: []string{"gpu"},
+							},
+						},
+					},
+				},
+			}
+		}
+		if warnIfMissing {
+			r.Log.Warn("GPU required but not available on host")
+		}
+	}
+}
+
+func checkForPersistedFile(
+	files []string,
+	prefix string,
+) persistedFileResult {
 	for _, file := range files {
-		if !strings.HasPrefix(file, prefix) {
+		if !strings.HasPrefix(filepath.Base(file), prefix) {
 			continue
 		}
 
 		stat, err := os.Stat(file)
 		if err == nil && stat.Mode().IsRegular() {
-			return true, true, file, nil
+			return persistedFileResult{foundLabel: true, fileExists: true, filePath: file}
 		} else if os.IsNotExist(err) {
-			return true, false, file, nil
+			return persistedFileResult{foundLabel: true, fileExists: false, filePath: file}
 		}
 	}
 
-	return false, false, "", nil
+	return persistedFileResult{}
 }
 
 func getDockerComposeFolder(workspaceOriginFolder string) string {

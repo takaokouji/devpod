@@ -7,20 +7,20 @@ import (
 	"io"
 	"os"
 
-	"github.com/loft-sh/devpod/cmd/pro/flags"
-	"github.com/loft-sh/devpod/pkg/platform/client"
-	"github.com/loft-sh/log"
+	"github.com/skevetter/devpod/cmd/pro/flags"
+	"github.com/skevetter/devpod/pkg/platform/client"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-// SelfCmd holds the cmd flags
+// SelfCmd holds the cmd flags.
 type SelfCmd struct {
 	*flags.GlobalFlags
 
 	Log log.Logger
 }
 
-// NewSelfCmd creates a new command
+// NewSelfCmd creates a new command.
 func NewSelfCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 	cmd := &SelfCmd{
 		GlobalFlags: globalFlags,
@@ -38,7 +38,12 @@ func NewSelfCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 	return c
 }
 
-func (cmd *SelfCmd) Run(ctx context.Context, stdin io.Reader, stdout io.Writer, stderr io.Writer) error {
+func (cmd *SelfCmd) Run(
+	ctx context.Context,
+	stdin io.Reader,
+	stdout io.Writer,
+	stderr io.Writer,
+) error {
 	baseClient, err := client.InitClientFromPath(ctx, cmd.Config)
 	if err != nil {
 		return err

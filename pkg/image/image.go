@@ -6,12 +6,10 @@ import (
 	"net/http"
 	"regexp"
 
-	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
+	"github.com/skevetter/log"
 )
 
 var (
@@ -32,7 +30,7 @@ func GetImage(ctx context.Context, image string) (v1.Image, error) {
 
 	img, err := remote.Image(ref, remote.WithAuthFromKeychain(keychain))
 	if err != nil {
-		return nil, errors.Wrapf(err, "retrieve image %s", image)
+		return nil, fmt.Errorf("retrieve image %s: %w", image, err)
 	}
 
 	return img, err
@@ -56,26 +54,52 @@ func GetImageForArch(ctx context.Context, image, arch string) (v1.Image, error) 
 
 	img, err := remote.Image(ref, remoteOptions...)
 	if err != nil {
-		return nil, errors.Wrapf(err, "retrieve image %s", image)
+		return nil, fmt.Errorf("retrieve image %s: %w", image, err)
 	}
 
 	return img, err
 }
-func CheckPushPermissions(image string) error {
+
+func CheckPushPermissions(ctx context.Context, image string) error {
 	ref, err := name.ParseReference(image)
 	if err != nil {
-		return err
+		return fmt.Errorf("parse image reference %q: %w", image, err)
 	}
 
-	err = remote.CheckPushPermission(ref, authn.DefaultKeychain, http.DefaultTransport)
+	keychain, err := GetKeychain(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("create authentication keychain: %w", err)
+	}
+
+	// Create a context-aware transport to propagate cancellations and timeouts
+	transport := &contextAwareTransport{
+		ctx:       ctx,
+		transport: http.DefaultTransport,
+	}
+
+	if err := remote.CheckPushPermission(ref, keychain, transport); err != nil {
+		return fmt.Errorf("check push permissions: %w", err)
 	}
 
 	return nil
 }
 
-func GetImageConfig(ctx context.Context, image string, log log.Logger) (*v1.ConfigFile, v1.Image, error) {
+// contextAwareTransport wraps an http.RoundTripper to inject context into requests.
+type contextAwareTransport struct {
+	ctx       context.Context
+	transport http.RoundTripper
+}
+
+func (t *contextAwareTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.WithContext(t.ctx)
+	return t.transport.RoundTrip(req)
+}
+
+func GetImageConfig(
+	ctx context.Context,
+	image string,
+	log log.Logger,
+) (*v1.ConfigFile, v1.Image, error) {
 	log.Debugf("Getting image config for image '%s'", image)
 	defer log.Debugf("Done getting image config for image '%s'", image)
 
@@ -86,7 +110,7 @@ func GetImageConfig(ctx context.Context, image string, log log.Logger) (*v1.Conf
 
 	configFile, err := img.ConfigFile()
 	if err != nil {
-		return nil, nil, errors.Wrap(err, "config file")
+		return nil, nil, fmt.Errorf("config file: %w", err)
 	}
 
 	return configFile, img, nil
@@ -107,4 +131,25 @@ func IsValidDockerTag(tag string) bool {
 
 func shouldNotBeSlugged(data string, regexp *regexp.Regexp, maxSize int) bool {
 	return len(data) == 0 || regexp.Match([]byte(data)) && len(data) <= maxSize
+}
+
+func GetImageConfigForArch(
+	ctx context.Context,
+	image, arch string,
+	log log.Logger,
+) (*v1.ConfigFile, v1.Image, error) {
+	log.Debugf("Getting image config for image '%s' with architecture '%s'", image, arch)
+	defer log.Debugf("Done getting image config for image '%s' with architecture '%s'", image, arch)
+
+	img, err := GetImageForArch(ctx, image, arch)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	configFile, err := img.ConfigFile()
+	if err != nil {
+		return nil, nil, fmt.Errorf("config file: %w", err)
+	}
+
+	return configFile, img, nil
 }

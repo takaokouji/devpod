@@ -6,24 +6,24 @@ package tunnel
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"time"
 
-	"github.com/loft-sh/devpod/pkg/agent"
-	"github.com/loft-sh/devpod/pkg/client"
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/provider"
-	devssh "github.com/loft-sh/devpod/pkg/ssh"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
+	"github.com/skevetter/devpod/pkg/agent"
+	"github.com/skevetter/devpod/pkg/client"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/provider"
+	devssh "github.com/skevetter/devpod/pkg/ssh"
+	"github.com/skevetter/log"
 	"golang.org/x/crypto/ssh"
 )
 
 // NewContainerTunnel constructs a ContainerTunnel using the workspace client, if proxy is True then
-// the workspace's agent config is not periodically updated
+// the workspace's agent config is not periodically updated.
 func NewContainerTunnel(client client.WorkspaceClient, log log.Logger) *ContainerTunnel {
 	updateConfigInterval := time.Second * 30
 	return &ContainerTunnel{
@@ -33,18 +33,24 @@ func NewContainerTunnel(client client.WorkspaceClient, log log.Logger) *Containe
 	}
 }
 
-// ContainerTunnel manages the state of the tunnel to the container
+// ContainerTunnel manages the state of the tunnel to the container.
 type ContainerTunnel struct {
 	client               client.WorkspaceClient
 	updateConfigInterval time.Duration
 	log                  log.Logger
 }
 
-// Handler defines what to do once the tunnel has a client established
+// Handler defines what to do once the tunnel has a client established.
 type Handler func(ctx context.Context, containerClient *ssh.Client) error
 
-// Run creates an "outer" tunnel to the host to start the SSH server so that the "inner" tunnel can connect to the container over SSH
-func (c *ContainerTunnel) Run(ctx context.Context, handler Handler, cfg *config.Config, envVars map[string]string) error {
+// Run creates an "outer" tunnel to the host to start the SSH server so that the "inner" tunnel can
+// connect to the container over SSH.
+func (c *ContainerTunnel) Run(
+	ctx context.Context,
+	handler Handler,
+	cfg *config.Config,
+	envVars map[string]string,
+) error {
 	if handler == nil {
 		return nil
 	}
@@ -62,8 +68,8 @@ func (c *ContainerTunnel) Run(ctx context.Context, handler Handler, cfg *config.
 	if err != nil {
 		return err
 	}
-	defer stdoutWriter.Close()
-	defer stdinWriter.Close()
+	defer func() { _ = stdoutWriter.Close() }()
+	defer func() { _ = stdinWriter.Close() }()
 
 	// Get the timeout from the context options
 	timeout := config.ParseTimeOption(cfg, config.ContextOptionAgentInjectTimeout)
@@ -72,16 +78,16 @@ func (c *ContainerTunnel) Run(ctx context.Context, handler Handler, cfg *config.
 	tunnelChan := make(chan error, 1)
 	go func() {
 		writer := c.log.ErrorStreamOnly().Writer(logrus.InfoLevel, false)
-		defer writer.Close()
+		defer func() { _ = writer.Close() }()
 		defer c.log.Debugf("Tunnel to host closed")
 
 		command := fmt.Sprintf("'%s' helper ssh-server --stdio", c.client.AgentPath())
 		if c.log.GetLevel() == logrus.DebugLevel {
 			command += " --debug"
 		}
-		tunnelChan <- agent.InjectAgentAndExecute(
-			cancelCtx,
-			func(ctx context.Context, command string, stdin io.Reader, stdout io.Writer, stderr io.Writer) error {
+		tunnelChan <- agent.InjectAgent(&agent.InjectOptions{
+			Ctx: cancelCtx,
+			Exec: func(ctx context.Context, command string, stdin io.Reader, stdout io.Writer, stderr io.Writer) error {
 				return c.client.Command(ctx, client.CommandOptions{
 					Command: command,
 					Stdin:   stdin,
@@ -89,16 +95,16 @@ func (c *ContainerTunnel) Run(ctx context.Context, handler Handler, cfg *config.
 					Stderr:  stderr,
 				})
 			},
-			c.client.AgentLocal(),
-			c.client.AgentPath(),
-			c.client.AgentURL(),
-			true,
-			command,
-			stdinReader,
-			stdoutWriter,
-			writer,
-			c.log.ErrorStreamOnly(),
-			timeout)
+			IsLocal:         c.client.AgentLocal(),
+			RemoteAgentPath: c.client.AgentPath(),
+			DownloadURL:     c.client.AgentURL(),
+			Command:         command,
+			Stdin:           stdinReader,
+			Stdout:          stdoutWriter,
+			Stderr:          writer,
+			Log:             c.log.ErrorStreamOnly(),
+			Timeout:         timeout,
+		})
 	}()
 
 	// connect to container
@@ -107,14 +113,14 @@ func (c *ContainerTunnel) Run(ctx context.Context, handler Handler, cfg *config.
 		// start ssh client as root / default user
 		sshClient, err := devssh.StdioClient(stdoutReader, stdinWriter, false)
 		if err != nil {
-			containerChan <- errors.Wrap(err, "create ssh client")
+			containerChan <- fmt.Errorf("create ssh client: %w", err)
 			return
 		}
 
-		defer sshClient.Close()
+		defer func() { _ = sshClient.Close() }()
 		defer cancel()
-		defer c.log.Debugf("Connection to container closed")
-		c.log.Debugf("Successfully connected to host")
+		defer c.log.Debugf("connection to container closed")
+		c.log.Debugf("connected to host")
 
 		// update workspace remotely
 		if c.updateConfigInterval > 0 {
@@ -134,13 +140,19 @@ func (c *ContainerTunnel) Run(ctx context.Context, handler Handler, cfg *config.
 	// wait for result
 	select {
 	case err := <-containerChan:
-		return errors.Wrap(err, "tunnel to container")
+		if err != nil {
+			return fmt.Errorf("tunnel to container: %w", err)
+		}
+		return nil
 	case err := <-tunnelChan:
-		return errors.Wrap(err, "connect to server")
+		if err != nil {
+			return fmt.Errorf("connect to server: %w", err)
+		}
+		return nil
 	}
 }
 
-// updateConfig is called periodically to keep the workspace agent config up to date
+// updateConfig is called periodically to keep the workspace agent config up to date.
 func (c *ContainerTunnel) updateConfig(ctx context.Context, sshClient *ssh.Client) {
 	for {
 		select {
@@ -165,13 +177,22 @@ func (c *ContainerTunnel) updateConfig(ctx context.Context, sshClient *ssh.Clien
 
 			// update workspace remotely
 			buf := &bytes.Buffer{}
-			command := fmt.Sprintf("'%s' agent workspace update-config --workspace-info '%s'", c.client.AgentPath(), workspaceInfo)
+			command := fmt.Sprintf(
+				"'%s' agent workspace update-config --workspace-info '%s'",
+				c.client.AgentPath(),
+				workspaceInfo,
+			)
 			if agentInfo.Agent.DataPath != "" {
 				command += fmt.Sprintf(" --agent-dir '%s'", agentInfo.Agent.DataPath)
 			}
 
 			c.log.Debugf("Run command in container: %s", command)
-			err = devssh.Run(ctx, sshClient, command, nil, buf, buf, nil)
+			err = devssh.Run(ctx, devssh.RunOptions{
+				Client:  sshClient,
+				Command: command,
+				Stdout:  buf,
+				Stderr:  buf,
+			})
 			if err != nil {
 				c.log.Errorf("Error updating remote workspace: %s%v", buf.String(), err)
 			} else {
@@ -181,8 +202,13 @@ func (c *ContainerTunnel) updateConfig(ctx context.Context, sshClient *ssh.Clien
 	}
 }
 
-// runInContainer uses the connected SSH client to execute handler on the remote
-func (c *ContainerTunnel) runInContainer(ctx context.Context, sshClient *ssh.Client, handler Handler, envVars map[string]string) error {
+// runInContainer uses the connected SSH client to execute handler on the remote.
+func (c *ContainerTunnel) runInContainer(
+	ctx context.Context,
+	sshClient *ssh.Client,
+	handler Handler,
+	envVars map[string]string,
+) error {
 	// compress info
 	workspaceInfo, _, err := c.client.AgentInfo(provider.CLIOptions{})
 	if err != nil {
@@ -198,8 +224,8 @@ func (c *ContainerTunnel) runInContainer(ctx context.Context, sshClient *ssh.Cli
 	if err != nil {
 		return err
 	}
-	defer stdoutWriter.Close()
-	defer stdinWriter.Close()
+	defer func() { _ = stdoutWriter.Close() }()
+	defer func() { _ = stdinWriter.Close() }()
 
 	// create cancel context
 	cancelCtx, cancel := context.WithCancel(ctx)
@@ -208,20 +234,34 @@ func (c *ContainerTunnel) runInContainer(ctx context.Context, sshClient *ssh.Cli
 	// tunnel to container
 	go func() {
 		writer := c.log.Writer(logrus.InfoLevel, false)
-		defer writer.Close()
-		defer stdoutWriter.Close()
+		defer func() { _ = writer.Close() }()
+		defer func() { _ = stdoutWriter.Close() }()
 		defer cancel()
 
 		c.log.Debugf("Run container tunnel")
 		defer c.log.Debugf("Container tunnel exited")
 
-		command := fmt.Sprintf("'%s' agent container-tunnel --workspace-info '%s'", c.client.AgentPath(), workspaceInfo)
+		command := fmt.Sprintf(
+			"'%s' agent container-tunnel --workspace-info '%s'",
+			c.client.AgentPath(),
+			workspaceInfo,
+		)
 		if c.log.GetLevel() == logrus.DebugLevel {
 			command += " --debug"
 		}
-		err = devssh.Run(cancelCtx, sshClient, command, stdinReader, stdoutWriter, writer, envVars)
-		if err != nil {
-			c.log.Errorf("Error tunneling to container: %v", err)
+		if err := devssh.Run(cancelCtx, devssh.RunOptions{
+			Client:  sshClient,
+			Command: command,
+			Stdin:   stdinReader,
+			Stdout:  stdoutWriter,
+			Stderr:  writer,
+			EnvVars: envVars,
+		}); err != nil {
+			if errors.Is(err, context.Canceled) {
+				c.log.Debugf("container tunnel closed: %v", err)
+			} else {
+				c.log.Errorf("error tunneling to container: %v", err)
+			}
 			return
 		}
 	}()
@@ -231,8 +271,8 @@ func (c *ContainerTunnel) runInContainer(ctx context.Context, sshClient *ssh.Cli
 	if err != nil {
 		return err
 	}
-	defer containerClient.Close()
-	c.log.Debugf("Successfully connected to container")
+	defer func() { _ = containerClient.Close() }()
+	c.log.Debugf("connected to container")
 
 	// start handler
 	return handler(cancelCtx, containerClient)

@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 
-	"github.com/loft-sh/devpod/pkg/driver"
-	"github.com/pkg/errors"
+	"github.com/skevetter/devpod/pkg/driver"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -23,7 +23,10 @@ func (k *KubernetesDriver) createPersistentVolumeClaim(
 	}
 
 	k.Log.Infof("Create Persistent Volume Claim '%s'", id)
-	_, err = k.client.Client().CoreV1().PersistentVolumeClaims(k.namespace).Create(ctx, pvc, metav1.CreateOptions{})
+	_, err = k.client.Client().
+		CoreV1().
+		PersistentVolumeClaims(k.namespace).
+		Create(ctx, pvc, metav1.CreateOptions{})
 	if err != nil {
 		return fmt.Errorf("create pvc: %w", err)
 	}
@@ -43,7 +46,7 @@ func (k *KubernetesDriver) buildPersistentVolumeClaim(
 	size := k.options.DiskSize
 	quantity, err := resource.ParseQuantity(size)
 	if err != nil {
-		return nil, errors.Wrapf(err, "parse persistent volume size '%s'", size)
+		return nil, fmt.Errorf("parse persistent volume size '%s': %w", size, err)
 	}
 
 	var storageClassName *string
@@ -68,9 +71,7 @@ func (k *KubernetesDriver) buildPersistentVolumeClaim(
 
 	labels := map[string]string{}
 	labels[DevPodWorkspaceUIDLabel] = options.UID
-	for k, v := range ExtraDevPodLabels {
-		labels[k] = v
-	}
+	maps.Copy(labels, ExtraDevPodLabels)
 
 	annotations := map[string]string{}
 	annotations[DevPodInfoAnnotation] = containerInfo
@@ -78,9 +79,7 @@ func (k *KubernetesDriver) buildPersistentVolumeClaim(
 	if err != nil {
 		k.Log.Error("Failed to parse annotations from PVC_ANNOTATIONS option: %v", err)
 	}
-	for k, v := range extraAnnotations {
-		annotations[k] = v
-	}
+	maps.Copy(annotations, extraAnnotations)
 
 	return &corev1.PersistentVolumeClaim{
 		TypeMeta: metav1.TypeMeta{

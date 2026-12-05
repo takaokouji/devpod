@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/loft-sh/devpod/pkg/platform/client"
-	"github.com/loft-sh/devpod/pkg/provider"
+	"github.com/skevetter/devpod/pkg/platform/client"
+	"github.com/skevetter/devpod/pkg/provider"
 )
 
 const (
@@ -25,7 +25,7 @@ func Timeout() time.Duration {
 	return defaultTimeout
 }
 
-// ReadConfig reads client.Config for given context and provider
+// ReadConfig reads client.Config for given context and provider.
 func ReadConfig(contextName string, providerName string) (*client.Config, error) {
 	// contextName is allowed to be empty
 	providerDir, err := provider.GetProviderDir(contextName, providerName)

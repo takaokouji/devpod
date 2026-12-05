@@ -11,6 +11,7 @@ import {
   MenuItem,
   MenuList,
   Popover,
+  PopoverArrow,
   PopoverContent,
   PopoverTrigger,
   Portal,
@@ -20,7 +21,8 @@ import {
 } from "@chakra-ui/react"
 import { useMemo, useCallback, useState } from "react"
 import { HiOutlineCode, HiShare } from "react-icons/hi"
-import { client } from "@/client"
+import { client } from "@/client/client"
+import { BINARY_NAME, WEBSITE_BASE_URL } from "@/client/repo"
 import { IDEGroup, IDEIcon } from "@/components"
 import { TActionID, useProInstances } from "@/contexts"
 import {
@@ -164,8 +166,7 @@ export function WorkspaceControls({
             <MenuList>
               <Popover
                 isOpen={isStartWithHovering || isPopoverHovering || ideGroupHovered}
-                placement="right"
-                offset={[100, 0]}>
+                placement="right-start">
                 <PopoverTrigger>
                   <MenuItem
                     ref={startWithRef}
@@ -179,6 +180,7 @@ export function WorkspaceControls({
                 </PopoverTrigger>
                 <Portal>
                   <PopoverContent zIndex="popover" width="fit-content" ref={popoverContentRef}>
+                    <PopoverArrow />
                     {groupedIDEs?.primary.map((ide) => (
                       <MenuItem
                         isDisabled={isOpenDisabled || isLoading}
@@ -285,9 +287,9 @@ function useShareWorkspace(
     const searchParams = new URLSearchParams()
     searchParams.set("workspace-uid", workspace_uid)
     searchParams.set("workspace-id", workspace_id)
-    searchParams.set("devpod-pro-host", devpodProHost)
+    searchParams.set(`${BINARY_NAME}-pro-host`, devpodProHost)
 
-    const link = `https://devpod.sh/import#${searchParams.toString()}`
+    const link = `${WEBSITE_BASE_URL}/import#${searchParams.toString()}`
     const res = await client.writeToClipboard(link)
     if (!res.ok) {
       toast({

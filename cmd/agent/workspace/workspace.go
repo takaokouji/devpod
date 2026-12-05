@@ -1,11 +1,11 @@
 package workspace
 
 import (
-	"github.com/loft-sh/devpod/cmd/flags"
+	"github.com/skevetter/devpod/cmd/flags"
 	"github.com/spf13/cobra"
 )
 
-// NewWorkspaceCmd returns a new command
+// NewWorkspaceCmd returns a new command.
 func NewWorkspaceCmd(flags *flags.GlobalFlags) *cobra.Command {
 	workspaceCmd := &cobra.Command{
 		Use:   "workspace",

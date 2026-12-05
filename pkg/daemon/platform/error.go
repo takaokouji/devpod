@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/loft-sh/devpod/pkg/platform/client"
+	"github.com/skevetter/devpod/pkg/platform/client"
 )
 
 type DaemonNotAvailableError struct {
@@ -14,8 +14,14 @@ type DaemonNotAvailableError struct {
 }
 
 func (e *DaemonNotAvailableError) Error() string {
-	return fmt.Sprintf("The DevPod Daemon for provider %s isn't reachable. Is DevPod Desktop or `devpod pro daemon start --host=$YOUR_PRO_HOST` running? %v", e.Provider, e.Err)
+	return fmt.Sprintf(
+		"The DevPod Daemon for provider %s isn't reachable. "+
+			"Is DevPod Desktop or `devpod pro daemon start --host=$YOUR_PRO_HOST` running? %v",
+		e.Provider,
+		e.Err,
+	)
 }
+
 func (e *DaemonNotAvailableError) Unwrap() error {
 	return e.Err
 }

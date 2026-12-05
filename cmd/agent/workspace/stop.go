@@ -4,22 +4,21 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/loft-sh/devpod/cmd/flags"
-	"github.com/loft-sh/devpod/pkg/agent"
-	provider2 "github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
+	"github.com/skevetter/devpod/cmd/flags"
+	"github.com/skevetter/devpod/pkg/agent"
+	provider2 "github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-// StopCmd holds the cmd flags
+// StopCmd holds the cmd flags.
 type StopCmd struct {
 	*flags.GlobalFlags
 
 	WorkspaceInfo string
 }
 
-// NewStopCmd creates a new command
+// NewStopCmd creates a new command.
 func NewStopCmd(flags *flags.GlobalFlags) *cobra.Command {
 	cmd := &StopCmd{
 		GlobalFlags: flags,
@@ -28,8 +27,8 @@ func NewStopCmd(flags *flags.GlobalFlags) *cobra.Command {
 		Use:   "stop",
 		Short: "Stops a workspace on the remote server",
 		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return cmd.Run(context.Background())
+		RunE: func(cobraCmd *cobra.Command, _ []string) error {
+			return cmd.Run(cobraCmd.Context())
 		},
 	}
 	stopCmd.Flags().StringVar(&cmd.WorkspaceInfo, "workspace-info", "", "The workspace info")
@@ -39,7 +38,10 @@ func NewStopCmd(flags *flags.GlobalFlags) *cobra.Command {
 
 func (cmd *StopCmd) Run(ctx context.Context) error {
 	// get workspace
-	shouldExit, workspaceInfo, err := agent.WriteWorkspaceInfo(cmd.WorkspaceInfo, log.Default.ErrorStreamOnly())
+	shouldExit, workspaceInfo, err := agent.WriteWorkspaceInfo(
+		cmd.WorkspaceInfo,
+		log.Default.ErrorStreamOnly(),
+	)
 	if err != nil {
 		return fmt.Errorf("error parsing workspace info: %w", err)
 	} else if shouldExit {
@@ -49,14 +51,18 @@ func (cmd *StopCmd) Run(ctx context.Context) error {
 	// stop docker container
 	err = stopContainer(ctx, workspaceInfo, log.Default)
 	if err != nil {
-		return errors.Wrap(err, "stop container")
+		return fmt.Errorf("stop container: %w", err)
 	}
 
 	return nil
 }
 
-func stopContainer(ctx context.Context, workspaceInfo *provider2.AgentWorkspaceInfo, log log.Logger) error {
-	log.Debugf("Stopping DevPod container...")
+func stopContainer(
+	ctx context.Context,
+	workspaceInfo *provider2.AgentWorkspaceInfo,
+	log log.Logger,
+) error {
+	log.Debugf("stopping DevPod container")
 	runner, err := CreateRunner(workspaceInfo, log)
 	if err != nil {
 		return err
@@ -66,7 +72,7 @@ func stopContainer(ctx context.Context, workspaceInfo *provider2.AgentWorkspaceI
 	if err != nil {
 		return err
 	}
-	log.Debugf("Successfully stopped DevPod container")
+	log.Debugf("stopped DevPod container")
 
 	return nil
 }

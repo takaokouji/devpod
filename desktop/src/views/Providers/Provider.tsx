@@ -1,10 +1,10 @@
 import { Container, Spinner } from "@chakra-ui/react"
 import { useMemo, useRef } from "react"
 import { useNavigate, useParams } from "react-router"
-import { useProvider } from "../../contexts"
-import { exists } from "../../lib"
-import { Routes } from "../../routes"
-import { ConfigureProviderOptionsForm } from "./AddProvider"
+import { useProvider } from "@/contexts"
+import { exists } from "@/lib"
+import { Routes } from "@/routes.constants"
+import { ConfigureProviderOptionsForm } from "./AddProvider/ConfigureProviderOptionsForm"
 
 export function Provider() {
   const navigate = useNavigate()
@@ -12,12 +12,12 @@ export function Provider() {
   const providerID = useMemo(() => Routes.getProviderId(params), [params])
   const [provider] = useProvider(providerID)
   const containerRef = useRef<HTMLDivElement>(null)
-  if (!exists(provider)) {
-    return <Spinner />
-  }
-
   if (!exists(providerID)) {
     return null
+  }
+
+  if (!exists(provider)) {
+    return <Spinner />
   }
 
   return (
@@ -25,6 +25,7 @@ export function Provider() {
       <ConfigureProviderOptionsForm
         containerRef={containerRef}
         providerID={providerID}
+        name={provider.config?.name ?? providerID}
         isDefault={!!provider.default}
         addProvider={false}
         reuseMachine={!!provider.state?.singleMachine}

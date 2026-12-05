@@ -1,7 +1,0 @@
-{
-	"name": "Go",
-	"dockerComposeFile": "./docker-compose.yaml",
-	"service": "app",
-	"workspaceFolder": "/workspaces",
-	"privileged": true
-}

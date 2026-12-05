@@ -5,17 +5,17 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/loft-sh/devpod/cmd/agent"
-	"github.com/loft-sh/devpod/cmd/pro/flags"
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/platform"
-	"github.com/loft-sh/devpod/pkg/provider"
-	versionpkg "github.com/loft-sh/devpod/pkg/version"
-	"github.com/loft-sh/log"
+	"github.com/skevetter/devpod/cmd/agent"
+	"github.com/skevetter/devpod/cmd/pro/flags"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/platform"
+	"github.com/skevetter/devpod/pkg/provider"
+	versionpkg "github.com/skevetter/devpod/pkg/version"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-// CheckUpdateCmd holds the cmd flags
+// CheckUpdateCmd holds the cmd flags.
 type CheckUpdateCmd struct {
 	*flags.GlobalFlags
 	Log log.Logger
@@ -23,7 +23,7 @@ type CheckUpdateCmd struct {
 	Host string
 }
 
-// NewCheckUpdateCmd creates a new command
+// NewCheckUpdateCmd creates a new command.
 func NewCheckUpdateCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 	cmd := &CheckUpdateCmd{
 		GlobalFlags: globalFlags,
@@ -34,7 +34,13 @@ func NewCheckUpdateCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 		Short:  "Check platform provider update",
 		Hidden: true,
 		RunE: func(cobraCmd *cobra.Command, args []string) error {
-			devPodConfig, provider, err := findProProvider(cobraCmd.Context(), cmd.Context, cmd.Provider, cmd.Host, cmd.Log)
+			devPodConfig, provider, err := findProProvider(
+				cobraCmd.Context(),
+				cmd.Context,
+				cmd.Provider,
+				cmd.Host,
+				cmd.Log,
+			)
 			if err != nil {
 				return err
 			}
@@ -65,7 +71,11 @@ type ProviderUpdateInfo struct {
 	NewVersion string `json:"newVersion,omitempty"`
 }
 
-func (cmd *CheckUpdateCmd) Run(ctx context.Context, devPodConfig *config.Config, provider *provider.ProviderConfig) error {
+func (cmd *CheckUpdateCmd) Run(
+	ctx context.Context,
+	devPodConfig *config.Config,
+	provider *provider.ProviderConfig,
+) error {
 	remoteVersion, err := platform.GetDevPodVersion(fmt.Sprintf("https://%s", cmd.Host))
 	if err != nil {
 		return err

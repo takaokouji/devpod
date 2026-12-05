@@ -1,4 +1,4 @@
-import { FileStorageBackend, Result, ResultError, Return, Store, isEmpty } from "../../lib"
+import { FileStorageBackend, Result, ResultError, Return, Store, isEmpty } from "@/lib"
 import {
   TAddProviderConfig,
   TCheckProviderUpdateResult,
@@ -7,7 +7,7 @@ import {
   TProviderOptions,
   TProviderSource,
   TProviders,
-} from "../../types"
+} from "@/types"
 import { TDebuggable } from "../types"
 import { ProviderCommands } from "./providerCommands"
 
@@ -57,6 +57,10 @@ export class ProvidersClient implements TDebuggable {
     return ProviderCommands.RemoveProvider(id)
   }
 
+  public async rename(id: TProviderID, newName: string): Promise<ResultError> {
+    return ProviderCommands.RenameProvider(id, newName)
+  }
+
   public async getOptions(id: TProviderID): Promise<Result<TProviderOptions>> {
     return ProviderCommands.GetProviderOptions(id)
   }
@@ -89,7 +93,9 @@ export class ProvidersClient implements TDebuggable {
   }
 
   public setDangling(id: TProviderID): void {
-    this.danglingProviderIDs.push(id)
+    if (!this.danglingProviderIDs.includes(id)) {
+      this.danglingProviderIDs.push(id)
+    }
     const ids = this.danglingProviderIDs.slice()
     this.storeOperationQueue = this.storeOperationQueue.then(() =>
       this.store.set("danglingProviders", ids)

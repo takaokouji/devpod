@@ -21,8 +21,8 @@ import {
 import { useCallback, useMemo, useState } from "react"
 import { ControllerRenderProps } from "react-hook-form"
 import { FiFolder } from "react-icons/fi"
-import { useBorderColor } from "../../../Theme"
-import { client } from "../../../client"
+import { useBorderColor } from "@/Theme"
+import { client } from "@/client"
 import { FieldName, TFormValues } from "./types"
 import { TWorkspaceSourceType } from "@/types"
 
@@ -198,7 +198,7 @@ export function WorkspaceSourceInput({
             {...inputCommonProps}
             borderTopRightRadius={0}
             borderBottomRightRadius={0}
-            placeholder="github.com/loft-sh/devpod-example-go"
+            placeholder="github.com/microsoft/vscode-remote-try-go"
           />
           <Popover isLazy onOpen={handlePopoverOpened}>
             <PopoverTrigger>
@@ -260,7 +260,11 @@ export function WorkspaceSourceInput({
           </Popover>
         </TabPanel>
         <TabPanel {...tabPanelProps}>
-          <Input {...inputCommonProps} width="full" placeholder="alpine" />
+          <Input
+            {...inputCommonProps}
+            width="full"
+            placeholder="mcr.microsoft.com/devcontainers/base:ubuntu"
+          />
         </TabPanel>
       </TabPanels>
     </Tabs>

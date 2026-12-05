@@ -2,20 +2,21 @@ package workspace
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
-	"github.com/loft-sh/devpod/cmd/flags"
-	"github.com/loft-sh/devpod/pkg/git"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
+	"github.com/skevetter/devpod/cmd/flags"
+	"github.com/skevetter/devpod/pkg/git"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-// InstallDotfilesCmd holds the installDotfiles cmd flags
+// InstallDotfilesCmd holds the installDotfiles cmd flags.
 type InstallDotfilesCmd struct {
 	*flags.GlobalFlags
 
@@ -24,7 +25,7 @@ type InstallDotfilesCmd struct {
 	StrictHostKeyChecking bool
 }
 
-// NewInstallDotfilesCmd creates a new command
+// NewInstallDotfilesCmd creates a new command.
 func NewInstallDotfilesCmd(flags *flags.GlobalFlags) *cobra.Command {
 	cmd := &InstallDotfilesCmd{
 		GlobalFlags: flags,
@@ -33,17 +34,21 @@ func NewInstallDotfilesCmd(flags *flags.GlobalFlags) *cobra.Command {
 		Use:   "install-dotfiles",
 		Short: "installs input dotfiles in the container",
 		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return cmd.Run(context.Background())
+		RunE: func(cobraCmd *cobra.Command, _ []string) error {
+			return cmd.Run(cobraCmd.Context())
 		},
 	}
-	installDotfilesCmd.Flags().StringVar(&cmd.Repository, "repository", "", "The dotfiles repository")
-	installDotfilesCmd.Flags().StringVar(&cmd.InstallScript, "install-script", "", "The dotfiles install command to execute")
-	installDotfilesCmd.Flags().BoolVar(&cmd.StrictHostKeyChecking, "strict-host-key-checking", false, "Set to enable strict host key checking for git cloning via SSH")
+	installDotfilesCmd.Flags().
+		StringVar(&cmd.Repository, "repository", "", "The dotfiles repository")
+	installDotfilesCmd.Flags().
+		StringVar(&cmd.InstallScript, "install-script", "", "The dotfiles install command to execute")
+	installDotfilesCmd.Flags().
+		BoolVar(&cmd.StrictHostKeyChecking, "strict-host-key-checking", false,
+			"Set to enable strict host key checking for git cloning via SSH")
 	return installDotfilesCmd
 }
 
-// Run runs the command logic
+// Run runs the command logic.
 func (cmd *InstallDotfilesCmd) Run(ctx context.Context) error {
 	logger := log.Default.ErrorStreamOnly()
 	targetDir := filepath.Join(os.Getenv("HOME"), "dotfiles")
@@ -53,7 +58,14 @@ func (cmd *InstallDotfilesCmd) Run(ctx context.Context) error {
 		logger.Infof("Cloning dotfiles %s", cmd.Repository)
 
 		gitInfo := git.NormalizeRepositoryGitInfo(cmd.Repository)
-		if err := git.CloneRepository(ctx, gitInfo, targetDir, "", cmd.StrictHostKeyChecking, logger); err != nil {
+		if err := git.CloneRepository(
+			ctx,
+			gitInfo,
+			targetDir,
+			"",
+			cmd.StrictHostKeyChecking,
+			logger,
+		); err != nil {
 			return err
 		}
 	} else {
@@ -71,12 +83,15 @@ func (cmd *InstallDotfilesCmd) Run(ctx context.Context) error {
 		logger.Infof("Executing install script %s", cmd.InstallScript)
 		command := "./" + strings.TrimPrefix(cmd.InstallScript, "./")
 
-		err := ensureExecutable(command)
+		err := ensureExecutable(ctx, command)
 		if err != nil {
-			return errors.Wrapf(err, "failed to make install script %s executable", command)
+			return fmt.Errorf("failed to make install script %s executable: %w", command, err)
 		}
 
-		scriptCmd := exec.Command(command)
+		scriptCmd := exec.CommandContext(
+			ctx,
+			command,
+		) // #nosec G204 -- user-provided dotfile install script
 		writer := logger.Writer(logrus.InfoLevel, false)
 		scriptCmd.Stdout = writer
 		scriptCmd.Stderr = writer
@@ -86,10 +101,10 @@ func (cmd *InstallDotfilesCmd) Run(ctx context.Context) error {
 
 	logger.Debugf("Install script not specified, trying known locations")
 
-	return setupDotfiles(logger)
+	return setupDotfiles(ctx, logger)
 }
 
-var scriptLocations = []string{
+var installScriptPaths = []string{
 	"./install.sh",
 	"./install",
 	"./bootstrap.sh",
@@ -100,35 +115,57 @@ var scriptLocations = []string{
 	"./setup/setup",
 }
 
-func setupDotfiles(logger log.Logger) error {
-	for _, command := range scriptLocations {
-		logger.Debugf("Trying executing %s", command)
-		writer := logger.Writer(logrus.InfoLevel, false)
+func setupDotfiles(ctx context.Context, logger log.Logger) error {
+	scripts := slices.Clone(installScriptPaths)
+	scripts = slices.DeleteFunc(scripts, func(path string) bool {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return true
+		}
 
-		err := ensureExecutable(command)
+		return false
+	})
+
+	for _, installScriptPath := range scripts {
+		writer := logger.Writer(logrus.InfoLevel, false)
+		err := ensureExecutable(ctx, installScriptPath)
 		if err != nil {
-			logger.Infof("Failed to make install script %s executable: %v", command, err)
-			logger.Debug("Trying next location")
+			logger.Debugf(
+				"install script not found: scriptPath=%s, error=%v",
+				installScriptPath,
+				err,
+			)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			continue
 		}
 
-		scriptCmd := exec.Command(command)
+		logger.Debugf("executing dotfile install script: scriptPath=%s", installScriptPath)
+		scriptCmd := exec.CommandContext(
+			ctx,
+			installScriptPath,
+		) // #nosec G204 -- user-provided dotfile install script
 		scriptCmd.Stdout = writer
 		scriptCmd.Stderr = writer
-		err = scriptCmd.Run()
-		if err != nil {
-			logger.Infof("Execution of %s was unsuccessful: %v", command, err)
-			logger.Debug("Trying next location")
-
+		if err := scriptCmd.Run(); err != nil {
+			logger.Debugf("script execution failed: error=%v", err)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			continue
 		}
 
-		// we successfully executed one of the commands, let's exit
+		// exit after first successful script
+		logger.Debug("install script executed")
 		return nil
 	}
 
 	logger.Info("Finished script locations, trying to link the files")
 
+	return linkDotfiles(ctx, logger)
+}
+
+func linkDotfiles(ctx context.Context, logger log.Logger) error {
 	files, err := os.ReadDir(".")
 	if err != nil {
 		return err
@@ -139,36 +176,57 @@ func setupDotfiles(logger log.Logger) error {
 		return err
 	}
 
-	// link dotfiles in directory to home
+	home := os.Getenv("HOME")
 	for _, file := range files {
-		if strings.HasPrefix(file.Name(), ".") && !file.IsDir() {
-			logger.Debugf("linking %s in home", file.Name())
-
-			// remove existing symlink and relink
-			if _, err := os.Lstat(filepath.Join(os.Getenv("HOME"), file.Name())); err == nil {
-				os.Remove(filepath.Join(os.Getenv("HOME"), file.Name()))
-			}
-			err = os.Symlink(filepath.Join(pwd, file.Name()), filepath.Join(os.Getenv("HOME"), file.Name()))
-			if err != nil {
-				return err
-			}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !strings.HasPrefix(file.Name(), ".") || file.IsDir() {
+			continue
+		}
+		if err := linkDotfile(
+			logger,
+			filepath.Join(pwd, file.Name()),
+			filepath.Join(home, file.Name()),
+		); err != nil {
+			return err
 		}
 	}
 
 	return nil
 }
 
-func ensureExecutable(path string) error {
-	checkCmd := exec.Command("test", "-f", path)
+func linkDotfile(logger log.Logger, src, dest string) error {
+	logger.Debugf("linking %s in home", filepath.Base(dest))
+	if _, err := os.Lstat(dest); err == nil { // #nosec G703
+		if removeErr := os.Remove(dest); removeErr != nil { // #nosec G703
+			logger.Debugf("failed to remove %s: %v", dest, removeErr)
+		}
+	}
+	return os.Symlink(src, dest)
+}
+
+func ensureExecutable(ctx context.Context, path string) error {
+	checkCmd := exec.CommandContext(
+		ctx,
+		"test",
+		"-f",
+		path,
+	) // #nosec G204 -- user-provided dotfile path
 	err := checkCmd.Run()
 	if err != nil {
-		return errors.Wrapf(err, "install script %s not found", path)
+		return fmt.Errorf("install script %s not found: %w", path, err)
 	}
 
-	chmodCmd := exec.Command("chmod", "+x", path)
+	chmodCmd := exec.CommandContext(
+		ctx,
+		"chmod",
+		"+x",
+		path,
+	) // #nosec G204 -- user-provided dotfile path
 	err = chmodCmd.Run()
 	if err != nil {
-		return errors.Wrapf(err, "failed to make install script %s executable", path)
+		return fmt.Errorf("failed to make install script %s executable: %w", path, err)
 	}
 
 	return nil

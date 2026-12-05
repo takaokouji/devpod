@@ -1,5 +1,5 @@
 import { ReactNode, useCallback, useEffect, useMemo, useState } from "react"
-import { client } from "@/client"
+import { client } from "@/client/client"
 import { getKeys, LocalStorageToFileMigrationBackend, Store } from "@/lib"
 import { TUnsubscribeFn } from "@/types"
 import { TSetting, TSettings, TSettingsContext, SettingsContext } from "./useSettings"
@@ -31,6 +31,10 @@ const initialSettings: TSettings = {
   experimental_codium: true,
   experimental_rstudio: true,
   experimental_windsurf: true,
+  experimental_antigravity: true,
+  experimental_bob: true,
+  experimental_vscodeWeb: true,
+  experimental_codeServer: true,
   experimental_devPodPro: false,
 }
 function getSettingKeys(): readonly TSetting[] {

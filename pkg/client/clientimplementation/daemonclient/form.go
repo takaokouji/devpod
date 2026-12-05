@@ -7,21 +7,26 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/charmbracelet/huh"
-	"github.com/ghodss/yaml"
-	managementv1 "github.com/loft-sh/api/v4/pkg/apis/management/v1"
-	storagev1 "github.com/loft-sh/api/v4/pkg/apis/storage/v1"
-	"github.com/loft-sh/devpod/cmd/pro/provider/list"
-	"github.com/loft-sh/devpod/pkg/encoding"
-	"github.com/loft-sh/devpod/pkg/platform"
-	platformclient "github.com/loft-sh/devpod/pkg/platform/client"
-	"github.com/loft-sh/devpod/pkg/platform/labels"
-	"github.com/loft-sh/devpod/pkg/platform/project"
-	"github.com/loft-sh/log"
+	"charm.land/huh/v2"
+	managementv1 "github.com/skevetter/api/pkg/apis/management/v1"
+	storagev1 "github.com/skevetter/api/pkg/apis/storage/v1"
+	"github.com/skevetter/devpod/cmd/pro/provider/list"
+	"github.com/skevetter/devpod/pkg/encoding"
+	"github.com/skevetter/devpod/pkg/platform"
+	platformclient "github.com/skevetter/devpod/pkg/platform/client"
+	"github.com/skevetter/devpod/pkg/platform/labels"
+	"github.com/skevetter/devpod/pkg/platform/project"
+	"github.com/skevetter/log"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/yaml"
 )
 
-func createInstanceInteractive(ctx context.Context, baseClient platformclient.Client, id, uid, source, picture string, log log.Logger) (*managementv1.DevPodWorkspaceInstance, error) {
+func createInstanceInteractive(
+	ctx context.Context,
+	baseClient platformclient.Client,
+	id, uid, source, picture string,
+	log log.Logger,
+) (*managementv1.DevPodWorkspaceInstance, error) {
 	formCtx, cancelForm := context.WithCancel(ctx)
 	defer cancelForm()
 
@@ -123,7 +128,11 @@ func createInstanceInteractive(ctx context.Context, baseClient platformclient.Cl
 	return instance, nil
 }
 
-func updateInstanceInteractive(ctx context.Context, baseClient platformclient.Client, instance *managementv1.DevPodWorkspaceInstance, log log.Logger) (*managementv1.DevPodWorkspaceInstance, error) {
+func updateInstanceInteractive(
+	ctx context.Context,
+	baseClient platformclient.Client,
+	instance *managementv1.DevPodWorkspaceInstance,
+) (*managementv1.DevPodWorkspaceInstance, error) {
 	formCtx, cancelForm := context.WithCancel(ctx)
 	defer cancelForm()
 
@@ -141,7 +150,8 @@ func updateInstanceInteractive(ctx context.Context, baseClient platformclient.Cl
 			Value: t,
 		})
 
-		if instance.Spec.TemplateRef != nil && instance.Spec.TemplateRef.Name == template.GetName() {
+		if instance.Spec.TemplateRef != nil &&
+			instance.Spec.TemplateRef.Name == template.GetName() {
 			selectedTemplate = t
 		}
 	}
@@ -184,9 +194,10 @@ func updateInstanceInteractive(ctx context.Context, baseClient platformclient.Cl
 	renderedParameters := ""
 	if len(parameters) > 0 {
 		tRef := instance.Spec.TemplateRef
-		var existingParameters map[string]interface{}
-		if tRef != nil && tRef.Name == selectedTemplate.GetName() && tRef.Version == selectedTemplateVersion {
-			existingParameters = map[string]interface{}{}
+		var existingParameters map[string]any
+		if tRef != nil && tRef.Name == selectedTemplate.GetName() &&
+			tRef.Version == selectedTemplateVersion {
+			existingParameters = map[string]any{}
 			err = yaml.Unmarshal([]byte(instance.Spec.Parameters), &existingParameters)
 			if err != nil {
 				return nil, err
@@ -196,7 +207,7 @@ func updateInstanceInteractive(ctx context.Context, baseClient platformclient.Cl
 		fieldParameters := []*FieldParameter{}
 		// reuse existing parameters as starting point
 		for _, p := range parameters {
-			var value interface{} = p.DefaultValue
+			var value any = p.DefaultValue
 			if existingParameters != nil {
 				value = getDeepValue(existingParameters, p.Variable)
 			}
@@ -232,11 +243,13 @@ func updateInstanceInteractive(ctx context.Context, baseClient platformclient.Cl
 
 	newInstance := instance.DeepCopy()
 	// template
-	if instance.Spec.TemplateRef != nil && instance.Spec.TemplateRef.Name != selectedTemplate.GetName() {
+	if instance.Spec.TemplateRef != nil &&
+		instance.Spec.TemplateRef.Name != selectedTemplate.GetName() {
 		newInstance.Spec.TemplateRef.Name = selectedTemplate.GetName()
 	}
 	// version
-	if instance.Spec.TemplateRef != nil && instance.Spec.TemplateRef.Version != selectedTemplateVersion {
+	if instance.Spec.TemplateRef != nil &&
+		instance.Spec.TemplateRef.Version != selectedTemplateVersion {
 		newInstance.Spec.TemplateRef.Version = selectedTemplateVersion
 	}
 	// parameters
@@ -247,9 +260,11 @@ func updateInstanceInteractive(ctx context.Context, baseClient platformclient.Cl
 	return newInstance, nil
 }
 
-type ProjectOption = huh.Option[*managementv1.Project]
-type TemplateOption = huh.Option[*managementv1.DevPodWorkspaceTemplate]
-type CancelFunc = func()
+type (
+	ProjectOption  = huh.Option[*managementv1.Project]
+	TemplateOption = huh.Option[*managementv1.DevPodWorkspaceTemplate]
+	CancelFunc     = func()
+)
 
 var latestTemplateVersion = huh.Option[string]{
 	Key:   "latest",
@@ -273,7 +288,13 @@ func projectOptions(ctx context.Context, client platformclient.Client) ([]Projec
 	return projectOptions, nil
 }
 
-func getClusterOptions(ctx context.Context, client platformclient.Client, project *managementv1.Project, cancel CancelFunc, log log.Logger) []huh.Option[*managementv1.Cluster] {
+func getClusterOptions(
+	ctx context.Context,
+	client platformclient.Client,
+	project *managementv1.Project,
+	cancel CancelFunc,
+	log log.Logger,
+) []huh.Option[*managementv1.Cluster] {
 	opts := []huh.Option[*managementv1.Cluster]{}
 	if project == nil {
 		return opts
@@ -297,7 +318,13 @@ func getClusterOptions(ctx context.Context, client platformclient.Client, projec
 	return opts
 }
 
-func getTemplateOptions(ctx context.Context, client platformclient.Client, project *managementv1.Project, cancel CancelFunc, log log.Logger) []huh.Option[*managementv1.DevPodWorkspaceTemplate] {
+func getTemplateOptions(
+	ctx context.Context,
+	client platformclient.Client,
+	project *managementv1.Project,
+	cancel CancelFunc,
+	log log.Logger,
+) []huh.Option[*managementv1.DevPodWorkspaceTemplate] {
 	opts := []huh.Option[*managementv1.DevPodWorkspaceTemplate]{}
 	if project == nil {
 		return opts
@@ -332,7 +359,9 @@ func getTemplateOptions(ctx context.Context, client platformclient.Client, proje
 	return opts
 }
 
-func getTemplateVersionOptions(template *managementv1.DevPodWorkspaceTemplate) []huh.Option[string] {
+func getTemplateVersionOptions(
+	template *managementv1.DevPodWorkspaceTemplate,
+) []huh.Option[string] {
 	opts := []huh.Option[string]{latestTemplateVersion}
 	if template == nil {
 		return opts
@@ -445,7 +474,7 @@ func parameterFields(fieldParameters []*FieldParameter) []huh.Field {
 }
 
 func renderParameters(fieldParameters []*FieldParameter) (string, error) {
-	p := map[string]interface{}{}
+	p := map[string]any{}
 	for _, fp := range fieldParameters {
 		if fp.StringValue != "" {
 			p[fp.Variable] = fp.StringValue
@@ -462,14 +491,14 @@ func renderParameters(fieldParameters []*FieldParameter) (string, error) {
 	return string(rawParameters), nil
 }
 
-func getDeepValue(parameters interface{}, path string) interface{} {
+func getDeepValue(parameters any, path string) any {
 	if parameters == nil {
 		return nil
 	}
 
 	pathSegments := strings.Split(path, ".")
 	switch t := parameters.(type) {
-	case map[string]interface{}:
+	case map[string]any:
 		val, ok := t[pathSegments[0]]
 		if !ok {
 			return nil
@@ -478,7 +507,7 @@ func getDeepValue(parameters interface{}, path string) interface{} {
 		}
 
 		return getDeepValue(val, strings.Join(pathSegments[1:], "."))
-	case []interface{}:
+	case []any:
 		index, err := strconv.Atoi(pathSegments[0])
 		if err != nil {
 			return nil

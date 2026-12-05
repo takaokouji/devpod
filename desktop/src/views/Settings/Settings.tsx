@@ -25,23 +25,22 @@ import {
 import { compareVersions } from "compare-versions"
 import { ReactNode, useEffect, useMemo, useState } from "react"
 import { HiMagnifyingGlassPlus } from "react-icons/hi2"
-import { client } from "../../client"
-import { ToolbarTitle, useInstallCLI } from "../../components"
-import { TSettings, useChangeSettings } from "../../contexts"
-import {
-  getIDEDisplayName,
-  isMacOS,
-  useArch,
-  usePlatform,
-  useReleases,
-  useUpdate,
-  useVersion,
-} from "../../lib"
-import { useWelcomeModal } from "../../useWelcomeModal"
+import { client } from "@/client"
+import { ToolbarTitle, useInstallCLI } from "@/components"
+import { TSettings, useChangeSettings } from "@/contexts"
+import { getIDEDisplayName, isMacOS, useReleases, useUpdate } from "@/lib"
+import { useArch, usePlatform } from "@/lib/systemInfo"
+import { useVersion } from "@/lib/useVersion"
+import { useWelcomeModal } from "@/useWelcomeModal"
 import {
   useAgentURLOption,
   useDockerCredentialsForwardingOption,
   useGitCredentialsForwardingOption,
+  useGitSSHSignatureForwardingOption,
+  useGPGAgentForwardingOption,
+  useSSHAddPrivateKeysOption,
+  useSSHAgentForwardingOption,
+  useSSHStrictHostKeyCheckingOption,
   useTelemetryOption,
 } from "./useContextOptions"
 import { useIDESettings } from "./useIDESettings"
@@ -173,6 +172,16 @@ function CustomizationSettings() {
     useDockerCredentialsForwardingOption()
   const { input: gitCredentialForwardingInput, helpText: gitCredentialForwardingHelpText } =
     useGitCredentialsForwardingOption()
+  const { input: gitSSHSignatureForwardingInput, helpText: gitSSHSignatureForwardingHelpText } =
+    useGitSSHSignatureForwardingOption()
+  const { input: sshAddPrivateKeysInput, helpText: sshAddPrivateKeysHelpText } =
+    useSSHAddPrivateKeysOption()
+  const { input: sshAgentForwardingInput, helpText: sshAgentForwardingHelpText } =
+    useSSHAgentForwardingOption()
+  const { input: sshStrictHostKeyCheckingInput, helpText: sshStrictHostKeyCheckingHelpText } =
+    useSSHStrictHostKeyCheckingOption()
+  const { input: gpgAgentForwardingInput, helpText: gpgAgentForwardingHelpText } =
+    useGPGAgentForwardingOption()
 
   return (
     <>
@@ -201,7 +210,7 @@ function CustomizationSettings() {
 
       <SettingSection
         title="Dotfiles"
-        description="Set the dotfiles git repository to use inside workspaces">
+        description="Set the dotfiles Git repository to use inside workspaces">
         {dotfilesInput}
       </SettingSection>
 
@@ -218,10 +227,33 @@ function CustomizationSettings() {
       </SettingSection>
 
       <SettingSection
-        showDivider={false}
         title="Git credentials forwarding"
         description={gitCredentialForwardingHelpText}>
         {gitCredentialForwardingInput}
+      </SettingSection>
+
+      <SettingSection
+        title="Git SSH signature forwarding"
+        description={gitSSHSignatureForwardingHelpText}>
+        {gitSSHSignatureForwardingInput}
+      </SettingSection>
+
+      <SettingSection title="SSH agent forwarding" description={sshAgentForwardingHelpText}>
+        {sshAgentForwardingInput}
+      </SettingSection>
+
+      <SettingSection title="SSH add private keys" description={sshAddPrivateKeysHelpText}>
+        {sshAddPrivateKeysInput}
+      </SettingSection>
+
+      <SettingSection
+        title="SSH strict host key checking"
+        description={sshStrictHostKeyCheckingHelpText}>
+        {sshStrictHostKeyCheckingInput}
+      </SettingSection>
+
+      <SettingSection title="GPG agent forwarding" description={gpgAgentForwardingHelpText}>
+        {gpgAgentForwardingInput}
       </SettingSection>
     </>
   )
@@ -360,7 +392,7 @@ function UpdateSettings() {
             {downloadLink && (
               <Text fontSize="sm" width="full">
                 Visit{" "}
-                <Link onClick={() => client.open(downloadLink)} fontSize="sm">
+                <Link onClick={() => client.openUrl(downloadLink)} fontSize="sm">
                   Github
                 </Link>{" "}
                 to download {selectedVersion}
@@ -420,7 +452,7 @@ function ExperimentalSettings() {
             onChange={(e) => set("experimental_vscodeInsiders", e.target.checked)}
           />
           <FormLabel marginBottom="0" whiteSpace="nowrap" fontSize="sm">
-            VSCode Insiders
+            VS Code Insiders
           </FormLabel>
         </HStack>
 
@@ -450,7 +482,7 @@ function ExperimentalSettings() {
             onChange={(e) => set("experimental_codium", e.target.checked)}
           />
           <FormLabel marginBottom="0" whiteSpace="nowrap" fontSize="sm">
-            Codium
+            VSCodium
           </FormLabel>
         </HStack>
 
@@ -483,6 +515,46 @@ function ExperimentalSettings() {
             Windsurf
           </FormLabel>
         </HStack>
+
+        <HStack width="full" align="center">
+          <Switch
+            isChecked={settings.experimental_antigravity}
+            onChange={(e) => set("experimental_antigravity", e.target.checked)}
+          />
+          <FormLabel marginBottom="0" whiteSpace="nowrap" fontSize="sm">
+            Antigravity
+          </FormLabel>
+        </HStack>
+
+        <HStack width="full" align="center">
+          <Switch
+            isChecked={settings.experimental_bob}
+            onChange={(e) => set("experimental_bob", e.target.checked)}
+          />
+          <FormLabel marginBottom="0" whiteSpace="nowrap" fontSize="sm">
+            Bob
+          </FormLabel>
+        </HStack>
+
+        <HStack width="full" align="center">
+          <Switch
+            isChecked={settings.experimental_vscodeWeb}
+            onChange={(e) => set("experimental_vscodeWeb", e.target.checked)}
+          />
+          <FormLabel marginBottom="0" whiteSpace="nowrap" fontSize="sm">
+            VS Code Web
+          </FormLabel>
+        </HStack>
+
+        <HStack width="full" align="center">
+          <Switch
+            isChecked={settings.experimental_codeServer}
+            onChange={(e) => set("experimental_codeServer", e.target.checked)}
+          />
+          <FormLabel marginBottom="0" whiteSpace="nowrap" fontSize="sm">
+            code-server
+          </FormLabel>
+        </HStack>
       </SettingSection>
 
       <SettingSection title="Additional CLI Flags" description={cliFlagsHelpText}>
@@ -491,13 +563,6 @@ function ExperimentalSettings() {
 
       <SettingSection title="Additional Environment Variables" description={extraEnvVarsHelpText}>
         {extraEnvVarsInput}
-      </SettingSection>
-
-      <SettingSection title="DevPod Pro (beta)" description="Enable DevPod Pro login and creation">
-        <Switch
-          isChecked={settings.experimental_devPodPro}
-          onChange={(e) => set("experimental_devPodPro", e.target.checked)}
-        />
       </SettingSection>
 
       <SettingSection title="Color Mode" description="" showDivider={false}>

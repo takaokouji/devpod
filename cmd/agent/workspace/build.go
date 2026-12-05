@@ -2,24 +2,24 @@ package workspace
 
 import (
 	"context"
+	"fmt"
 	"os"
 
-	"github.com/loft-sh/devpod/cmd/flags"
-	"github.com/loft-sh/devpod/pkg/agent"
-	provider2 "github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/log"
-	"github.com/pkg/errors"
+	"github.com/skevetter/devpod/cmd/flags"
+	"github.com/skevetter/devpod/pkg/agent"
+	provider2 "github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-// BuildCmd holds the cmd flags
+// BuildCmd holds the cmd flags.
 type BuildCmd struct {
 	*flags.GlobalFlags
 
 	WorkspaceInfo string
 }
 
-// NewBuildCmd creates a new command
+// NewBuildCmd creates a new command.
 func NewBuildCmd(flags *flags.GlobalFlags) *cobra.Command {
 	cmd := &BuildCmd{
 		GlobalFlags: flags,
@@ -28,8 +28,8 @@ func NewBuildCmd(flags *flags.GlobalFlags) *cobra.Command {
 		Use:   "build",
 		Short: "Builds a devcontainer",
 		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return cmd.Run(context.Background())
+		RunE: func(cobraCmd *cobra.Command, _ []string) error {
+			return cmd.Run(cobraCmd.Context())
 		},
 	}
 	buildCmd.Flags().StringVar(&cmd.WorkspaceInfo, "workspace-info", "", "The workspace info")
@@ -37,12 +37,16 @@ func NewBuildCmd(flags *flags.GlobalFlags) *cobra.Command {
 	return buildCmd
 }
 
-// Run runs the command logic
+// Run runs the command logic.
 func (cmd *BuildCmd) Run(ctx context.Context) error {
 	// write workspace info
-	shouldExit, workspaceInfo, err := agent.WriteWorkspaceInfoAndDeleteOld(cmd.WorkspaceInfo, func(workspaceInfo *provider2.AgentWorkspaceInfo, log log.Logger) error {
-		return deleteWorkspace(ctx, workspaceInfo, log)
-	}, log.Default.ErrorStreamOnly())
+	shouldExit, workspaceInfo, err := agent.WriteWorkspaceInfoAndDeleteOld(
+		cmd.WorkspaceInfo,
+		func(workspaceInfo *provider2.AgentWorkspaceInfo, log log.Logger) error {
+			return deleteWorkspace(ctx, workspaceInfo, log)
+		},
+		log.Default.ErrorStreamOnly(),
+	)
 	if err != nil {
 		return err
 	} else if shouldExit {
@@ -56,7 +60,12 @@ func (cmd *BuildCmd) Run(ctx context.Context) error {
 	// initialize the workspace
 	cancelCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	_, logger, credentialsDir, err := initWorkspace(cancelCtx, cancel, workspaceInfo, cmd.Debug, false)
+	_, logger, credentialsDir, err := initWorkspace(initWorkspaceParams{
+		ctx:                 cancelCtx,
+		workspaceInfo:       workspaceInfo,
+		debug:               cmd.Debug,
+		shouldInstallDaemon: false,
+	})
 	if err != nil {
 		return err
 	} else if credentialsDir != "" {
@@ -88,20 +97,24 @@ func (cmd *BuildCmd) Run(ctx context.Context) error {
 		})
 		if err != nil {
 			logger.Errorf("Error building image: %v", err)
-			return errors.Wrap(err, "build")
+			return fmt.Errorf("build: %w", err)
 		}
 
 		if workspaceInfo.CLIOptions.SkipPush {
-			logger.Donef("Successfully build image %s", imageName)
+			logger.Donef("done building image %s", imageName)
 		} else {
-			logger.Donef("Successfully build and pushed image %s", imageName)
+			logger.Donef("done building and pushing image %s", imageName)
 		}
 	}
 
 	return nil
 }
 
-func deleteWorkspace(ctx context.Context, workspaceInfo *provider2.AgentWorkspaceInfo, log log.Logger) error {
+func deleteWorkspace(
+	ctx context.Context,
+	workspaceInfo *provider2.AgentWorkspaceInfo,
+	log log.Logger,
+) error {
 	err := removeContainer(ctx, workspaceInfo, log)
 	if err != nil {
 		log.Errorf("Removing container: %v", err)

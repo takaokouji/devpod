@@ -5,17 +5,17 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/loft-sh/devpod/cmd/pro/flags"
-	"github.com/loft-sh/devpod/pkg/client/clientimplementation"
-	"github.com/loft-sh/devpod/pkg/config"
-	"github.com/loft-sh/devpod/pkg/platform"
-	"github.com/loft-sh/devpod/pkg/provider"
-	"github.com/loft-sh/log"
 	"github.com/sirupsen/logrus"
+	"github.com/skevetter/devpod/cmd/pro/flags"
+	"github.com/skevetter/devpod/pkg/client/clientimplementation"
+	"github.com/skevetter/devpod/pkg/config"
+	"github.com/skevetter/devpod/pkg/platform"
+	"github.com/skevetter/devpod/pkg/provider"
+	"github.com/skevetter/log"
 	"github.com/spf13/cobra"
 )
 
-// ListClustersCmd holds the cmd flags
+// ListClustersCmd holds the cmd flags.
 type ListClustersCmd struct {
 	*flags.GlobalFlags
 	Log log.Logger
@@ -24,7 +24,7 @@ type ListClustersCmd struct {
 	Project string
 }
 
-// NewListClustersCmd creates a new command
+// NewListClustersCmd creates a new command.
 func NewListClustersCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 	cmd := &ListClustersCmd{
 		GlobalFlags: globalFlags,
@@ -35,7 +35,13 @@ func NewListClustersCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 		Short:  "List clusters",
 		Hidden: true,
 		RunE: func(cobraCmd *cobra.Command, args []string) error {
-			devPodConfig, provider, err := findProProvider(cobraCmd.Context(), cmd.Context, cmd.Provider, cmd.Host, cmd.Log)
+			devPodConfig, provider, err := findProProvider(
+				cobraCmd.Context(),
+				cmd.Context,
+				cmd.Provider,
+				cmd.Host,
+				cmd.Log,
+			)
 			if err != nil {
 				return err
 			}
@@ -52,7 +58,11 @@ func NewListClustersCmd(globalFlags *flags.GlobalFlags) *cobra.Command {
 	return c
 }
 
-func (cmd *ListClustersCmd) Run(ctx context.Context, devPodConfig *config.Config, provider *provider.ProviderConfig) error {
+func (cmd *ListClustersCmd) Run(
+	ctx context.Context,
+	devPodConfig *config.Config,
+	provider *provider.ProviderConfig,
+) error {
 	opts := devPodConfig.ProviderOptions(provider.Name)
 	opts[platform.ProjectEnv] = config.OptionValue{Value: cmd.Project}
 
@@ -60,20 +70,16 @@ func (cmd *ListClustersCmd) Run(ctx context.Context, devPodConfig *config.Config
 	cmd.Log.SetLevel(logrus.InfoLevel)
 
 	var buf bytes.Buffer
-	err := clientimplementation.RunCommandWithBinaries(
-		ctx,
-		"listClusters",
-		provider.Exec.Proxy.List.Clusters,
-		devPodConfig.DefaultContext,
-		nil,
-		nil,
-		opts,
-		provider,
-		nil,
-		nil,
-		&buf,
-		nil,
-		cmd.Log)
+	err := clientimplementation.RunCommandWithBinaries(clientimplementation.CommandOptions{
+		Ctx:     ctx,
+		Name:    "listClusters",
+		Command: provider.Exec.Proxy.List.Clusters,
+		Context: devPodConfig.DefaultContext,
+		Options: opts,
+		Config:  provider,
+		Stdout:  &buf,
+		Log:     cmd.Log,
+	})
 	if err != nil {
 		return fmt.Errorf("list clusters with provider \"%s\": %w", provider.Name, err)
 	}

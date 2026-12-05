@@ -6,8 +6,8 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/loft-sh/devpod/pkg/command"
-	"github.com/loft-sh/log"
+	"github.com/skevetter/devpod/pkg/command"
+	"github.com/skevetter/log"
 )
 
 // InstallAPKRequirements installs the requirements using apk.
@@ -38,7 +38,8 @@ func InstallAPKRequirements(logger log.Logger) {
 		dependencies = append(dependencies, "curl")
 	}
 
-	out, err := exec.Command("sh", "-c", "apk update && apk add "+strings.Join(dependencies, " ")).CombinedOutput()
+	out, err := exec.Command("sh", "-c", "apk update && apk add "+strings.Join(dependencies, " ")).
+		CombinedOutput()
 	if err != nil {
 		logger.Errorf("Error updating apk dependencies: %v", command.WrapCommandError(out, err))
 	}

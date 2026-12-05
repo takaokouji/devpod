@@ -539,6 +539,33 @@ func (r *runner) startContainer(
 	return containerDetails, nil
 }
 
+// composeDockerfileForFeatures returns the Dockerfile contents and the stage
+// that the features build extends. The original Dockerfile is always kept, also
+// when the compose service names a build target: an empty result would make the
+// caller treat the service as image based and write "FROM <image> AS <target>"
+// with an empty image, which fails to parse.
+func composeDockerfileForFeatures(
+	originalDockerfile, originalTarget string,
+) (string, string, error) {
+	if originalTarget != "" {
+		return originalDockerfile, originalTarget, nil
+	}
+
+	lastStageName, modifiedDockerfile, err := dockerfile.EnsureFinalStageName(
+		originalDockerfile,
+		config.DockerfileDefaultTarget,
+	)
+	if err != nil {
+		return "", "", err
+	}
+
+	// Override Dockerfile if it was modified, otherwise use the original
+	if modifiedDockerfile != "" {
+		return modifiedDockerfile, lastStageName, nil
+	}
+	return originalDockerfile, lastStageName, nil
+}
+
 // prepareComposeBuildInfo modifies a compose project's devcontainer Dockerfile
 // to ensure it can be extended with features. If an Image is specified instead
 // of a Build, the metadata from the Image is used to populate the build info.
@@ -570,24 +597,12 @@ func (r *runner) prepareComposeBuildInfo(
 		// Determine build target. If a multi stage build is used, ensure it is
 		// valid and modify the Dockerfile if necessary.
 		originalTarget := composeService.Build.Target
-		if originalTarget != "" {
-			buildTarget = originalTarget
-		} else {
-			lastStageName, modifiedDockerfile, err := dockerfile.EnsureFinalStageName(
-				string(originalDockerfile),
-				config.DockerfileDefaultTarget,
-			)
-			if err != nil {
-				return composeBuildInfo{}, err
-			}
-
-			buildTarget = lastStageName
-			// Override Dockerfile if it was modified, otherwise use the original
-			if modifiedDockerfile != "" {
-				dockerfileContents = modifiedDockerfile
-			} else {
-				dockerfileContents = string(originalDockerfile)
-			}
+		dockerfileContents, buildTarget, err = composeDockerfileForFeatures(
+			string(originalDockerfile),
+			originalTarget,
+		)
+		if err != nil {
+			return composeBuildInfo{}, err
 		}
 		imageBuildInfo, err = r.getImageBuildInfoFromDockerfile(
 			subCtx,

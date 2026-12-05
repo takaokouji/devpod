@@ -654,8 +654,17 @@ func (s *SSHConfigTestSuite) TestConfigureSSHConfigForwardAgent() {
 		want    string
 		notWant string
 	}{
-		{name: "forwards the agent by default", want: "  ForwardAgent yes\n", notWant: "ForwardAgent no"},
-		{name: "does not forward the agent when disabled", disable: true, want: "  ForwardAgent no\n", notWant: "ForwardAgent yes"},
+		{
+			name:    "forwards the agent by default",
+			want:    "  ForwardAgent yes\n",
+			notWant: "ForwardAgent no",
+		},
+		{
+			name:    "does not forward the agent when disabled",
+			disable: true,
+			want:    "  ForwardAgent no\n",
+			notWant: "ForwardAgent yes",
+		},
 	} {
 		s.Run(tc.name, func() {
 			sshConfigFile := filepath.Join(s.T().TempDir(), "config")

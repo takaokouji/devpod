@@ -1,6 +1,7 @@
 package devcontainer
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"testing"
 
@@ -202,6 +203,17 @@ func (s *ComposeSuite) TestGenerateDockerComposeUpProjectPreservesReadOnlyMountO
 						Target: "/workspace/valued_read_only_folder",
 						Other:  []string{"readonly=true"},
 					},
+					{
+						Type:   bindMountType,
+						Source: "/tmp/explicitly-writable-data",
+						Target: "/workspace/explicitly_writable_folder",
+						Other:  []string{"readonly=false"},
+					},
+					{
+						Type:   bindMountType,
+						Source: "/tmp/writable-data",
+						Target: "/workspace/writable_folder",
+					},
 				},
 			},
 		},
@@ -214,10 +226,46 @@ func (s *ComposeSuite) TestGenerateDockerComposeUpProjectPreservesReadOnlyMountO
 	)
 
 	service := project.Services["app"]
-	s.Require().Len(service.Volumes, 3)
+	s.Require().Len(service.Volumes, 5)
 	s.True(service.Volumes[0].ReadOnly)
 	s.True(service.Volumes[1].ReadOnly)
-	s.False(service.Volumes[2].ReadOnly)
+	s.True(service.Volumes[2].ReadOnly)
+	s.False(service.Volumes[3].ReadOnly)
+	s.False(service.Volumes[4].ReadOnly)
+}
+
+// Mounts written in devcontainer.json reach the compose override through
+// Mount.UnmarshalJSON, so check the string and object forms end to end.
+func (s *ComposeSuite) TestGenerateDockerComposeUpProjectReadOnlyFromDevcontainerJSON() {
+	var parsed struct {
+		Mounts []*config.Mount `json:"mounts"`
+	}
+	s.Require().NoError(json.Unmarshal([]byte(`{"mounts": [
+		"source=/tmp/a,target=/a,type=bind,readonly",
+		"source=/tmp/b,target=/b,type=bind,readonly=true",
+		{"source": "/tmp/c", "target": "/c", "type": "bind", "readonly": true},
+		"source=/tmp/d,target=/d,type=bind"
+	]}`), &parsed))
+
+	r := &runner{}
+	project := r.generateDockerComposeUpProject(
+		&config.SubstitutedConfig{Config: &config.DevContainerConfig{}},
+		&config.MergedDevContainerConfig{
+			NonComposeBase: config.NonComposeBase{Mounts: parsed.Mounts},
+		},
+		&compose.ComposeHelper{Docker: &docker.DockerHelper{DockerCommand: "true"}},
+		&composetypes.ServiceConfig{Name: "app"},
+		"mcr.microsoft.com/devcontainers/base:noble",
+		"mcr.microsoft.com/devcontainers/base:noble",
+		&config.ImageDetails{},
+		nil,
+	)
+
+	volumes := project.Services["app"].Volumes
+	s.Require().Len(volumes, 4)
+	for i, want := range []bool{true, true, true, false} {
+		s.Equal(want, volumes[i].ReadOnly, "volume %d (%s)", i, volumes[i].Target)
+	}
 }
 
 func (s *ComposeSuite) requireBuildArgValue(

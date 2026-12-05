@@ -1177,12 +1177,7 @@ exec "$$@"
 }
 
 func isReadOnlyMount(mount *config.Mount) bool {
-	for _, option := range mount.Other {
-		if option == readOnlyMountOption || option == "ro" {
-			return true
-		}
-	}
-	return false
+	return mount.IsReadOnly()
 }
 
 func (r *runner) configureGPUResources(

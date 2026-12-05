@@ -384,6 +384,27 @@ func (m *Mount) String() string {
 	return strings.Join(components, ",")
 }
 
+// IsReadOnly reports whether the mount options ask for a read-only mount.
+// It follows docker's --mount syntax: "readonly" and "ro" alone, or with a
+// boolean value ("readonly=true", "ro=1"). A value that is not a boolean
+// still counts as read-only, so a typo never turns a mount writable.
+func (m *Mount) IsReadOnly() bool {
+	readOnly := false
+	for _, option := range m.Other {
+		key, value, hasValue := strings.Cut(option, "=")
+		if key != "readonly" && key != "ro" {
+			continue
+		}
+		if !hasValue {
+			readOnly = true
+			continue
+		}
+		parsed, err := strconv.ParseBool(value)
+		readOnly = err != nil || parsed
+	}
+	return readOnly
+}
+
 func GetContextPath(parsedConfig *DevContainerConfig) string {
 	configDir := path.Dir(filepath.ToSlash(parsedConfig.Origin))
 
@@ -473,6 +494,14 @@ func (m *Mount) UnmarshalJSON(data []byte) error {
 				otherStr[i] = otherInterface[i].(string)
 			}
 			m.Other = otherStr
+		}
+		// The object form has no "other" in devcontainer.json, so a
+		// "readonly": true key would otherwise be dropped and the mount
+		// would silently become writable.
+		for _, key := range []string{"readonly", "ro"} {
+			if readOnly, ok := obj[key].(bool); ok && readOnly && !m.IsReadOnly() {
+				m.Other = append(m.Other, "readonly")
+			}
 		}
 		return nil
 	}

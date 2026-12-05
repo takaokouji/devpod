@@ -31,7 +31,7 @@ jobs:
       - name: setup Node
         uses: actions/setup-node@v6
         with:
-          node-version: "latest"
+          node-version: "lts/*"
 
       - name: install dependencies
         working-directory: ./desktop
@@ -484,7 +484,7 @@ jobs:
       - name: setup Node
         uses: actions/setup-node@v6
         with:
-          node-version: "latest"
+          node-version: "lts/*"
 
       - name: setup Rust
         uses: dtolnay/rust-toolchain@stable

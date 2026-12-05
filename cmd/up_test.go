@@ -12,6 +12,7 @@ import (
 	devcontainerconfig "github.com/skevetter/devpod/pkg/devcontainer/config"
 	"github.com/skevetter/devpod/pkg/provider"
 	"github.com/skevetter/devpod/pkg/types"
+	"github.com/skevetter/log"
 	"github.com/stretchr/testify/require"
 )
 
@@ -152,4 +153,34 @@ func TestValidateExtraFeatureProvider(t *testing.T) {
 		}
 		require.NoError(t, validateExtraFeatureProvider(options, localProvider))
 	})
+}
+
+func TestDisableSSHAgentForwardingUnsetsAuthSockWhenOptionIsFalse(t *testing.T) {
+	t.Setenv(sshAuthSockEnv, "/tmp/agent.sock")
+
+	disableSSHAgentForwarding(contextWithAgentForwarding(config.BoolFalse), log.Discard)
+
+	_, ok := os.LookupEnv(sshAuthSockEnv)
+	require.False(t, ok)
+}
+
+func TestDisableSSHAgentForwardingKeepsAuthSockByDefault(t *testing.T) {
+	t.Setenv(sshAuthSockEnv, "/tmp/agent.sock")
+
+	disableSSHAgentForwarding(&config.Config{}, log.Discard)
+
+	require.Equal(t, "/tmp/agent.sock", os.Getenv(sshAuthSockEnv))
+}
+
+func contextWithAgentForwarding(value string) *config.Config {
+	return &config.Config{
+		DefaultContext: "default",
+		Contexts: map[string]*config.ContextConfig{
+			"default": {
+				Options: map[string]config.OptionValue{
+					config.ContextOptionSSHAgentForwarding: {Value: value},
+				},
+			},
+		},
+	}
 }

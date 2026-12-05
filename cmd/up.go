@@ -270,6 +270,7 @@ func (cmd *UpCmd) Run(
 	args []string,
 	log log.Logger,
 ) error {
+	disableSSHAgentForwarding(devPodConfig, log)
 	cmd.prepareWorkspace(client, log)
 
 	wctx, err := cmd.executeDevPodUp(ctx, devPodConfig, client, log)
@@ -286,6 +287,24 @@ func (cmd *UpCmd) Run(
 
 	return cmd.openIDE(ctx, devPodConfig, client, wctx, log)
 }
+
+// disableSSHAgentForwarding removes SSH_AUTH_SOCK from the environment of this
+// process when SSH_AGENT_FORWARDING is false. The SSH tunnels that devpod up
+// opens (and the local agent processes that inherit this environment) forward
+// the agent whenever SSH_AUTH_SOCK is set, so the context option alone did not
+// keep the local keys out of the workspace.
+func disableSSHAgentForwarding(devPodConfig *config.Config, log log.Logger) {
+	if devPodConfig.ContextOption(config.ContextOptionSSHAgentForwarding) == config.BoolTrue {
+		return
+	}
+	if _, ok := os.LookupEnv(sshAuthSockEnv); !ok {
+		return
+	}
+	log.Debugf("SSH_AGENT_FORWARDING is false, not forwarding the local SSH agent")
+	_ = os.Unsetenv(sshAuthSockEnv)
+}
+
+const sshAuthSockEnv = "SSH_AUTH_SOCK"
 
 // workspaceContext holds the result of workspace preparation.
 type workspaceContext struct {
@@ -372,6 +391,9 @@ func (cmd *UpCmd) configureWorkspace(
 			workdir:              wctx.workdir,
 			gpgagent:             setupGPGAgentForwarding,
 			devPodHome:           devPodHome,
+			disableAgentForwarding: devPodConfig.ContextOption(
+				config.ContextOptionSSHAgentForwarding,
+			) != config.BoolTrue,
 		}); err != nil {
 			return err
 		}
@@ -681,6 +703,8 @@ type configureSSHParams struct {
 	workdir              string
 	gpgagent             bool
 	devPodHome           string
+
+	disableAgentForwarding bool
 }
 
 func configureSSH(client client2.BaseWorkspaceClient, params configureSSHParams) error {
@@ -708,8 +732,10 @@ func configureSSH(client client2.BaseWorkspaceClient, params configureSSHParams)
 		Workdir:              params.workdir,
 		GPGAgent:             params.gpgagent,
 		DevPodHome:           params.devPodHome,
-		Provider:             client.Provider(),
-		Log:                  log.Default,
+
+		DisableAgentForwarding: params.disableAgentForwarding,
+		Provider:               client.Provider(),
+		Log:                    log.Default,
 	})
 	if err != nil {
 		return err

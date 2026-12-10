@@ -14,6 +14,14 @@ import (
 	"github.com/skevetter/devpod/pkg/devcontainer/build"
 	"github.com/skevetter/devpod/pkg/docker"
 	"github.com/skevetter/log"
+	"github.com/tonistiigi/fsutil"
+)
+
+// Names of the local mounts that the dockerfile frontend reads the build
+// context and the Dockerfile from.
+const (
+	localContext    = "context"
+	localDockerfile = "dockerfile"
 )
 
 func Build(
@@ -72,10 +80,11 @@ func Build(
 		solveOptions.FrontendAttrs["platform"] = platform
 	}
 
-	// add context and dockerfile to local dirs
-	solveOptions.LocalDirs = map[string]string{}
-	solveOptions.LocalDirs["context"] = options.Context
-	solveOptions.LocalDirs["dockerfile"] = filepath.Dir(options.Dockerfile)
+	// add context and dockerfile to local mounts
+	localDirs := map[string]string{
+		localContext:    options.Context,
+		localDockerfile: filepath.Dir(options.Dockerfile),
+	}
 
 	// multi contexts
 	for k, v := range options.Contexts {
@@ -87,11 +96,16 @@ func Build(
 			return fmt.Errorf("build context '%s' is not a directory", v)
 		}
 		localName := k
-		if k == "context" || k == "dockerfile" {
+		if k == localContext || k == localDockerfile {
 			localName = "_" + k // underscore to avoid collisions
 		}
-		solveOptions.LocalDirs[localName] = v
+		localDirs[localName] = v
 		solveOptions.FrontendAttrs["context:"+k] = "local:" + localName
+	}
+
+	solveOptions.LocalMounts, err = localMounts(localDirs)
+	if err != nil {
+		return err
 	}
 
 	// load?
@@ -138,4 +152,18 @@ func Build(
 	}
 
 	return nil
+}
+
+// localMounts turns local directories into the file systems buildkit reads
+// them from. It replaces SolveOpt.LocalDirs, which buildkit removed.
+func localMounts(dirs map[string]string) (map[string]fsutil.FS, error) {
+	mounts := make(map[string]fsutil.FS, len(dirs))
+	for name, dir := range dirs {
+		fs, err := fsutil.NewFS(dir)
+		if err != nil {
+			return nil, fmt.Errorf("failed to open build context %s (%s): %w", name, dir, err)
+		}
+		mounts[name] = fs
+	}
+	return mounts, nil
 }

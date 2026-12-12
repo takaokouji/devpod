@@ -5,6 +5,7 @@ INSTALL_DIR="{{ .InstallDir }}"
 INSTALL_FILENAME="{{ .InstallFilename }}"
 INSTALL_PATH="$INSTALL_DIR/$INSTALL_FILENAME"
 PREFER_DOWNLOAD="{{ .PreferDownload }}"
+DISABLE_DOWNLOAD="{{ .DisableDownload }}"
 CHMOD_PATH="{{ .ChmodPath }}"
 
 command_exists() {
@@ -57,6 +58,11 @@ inject_binary() {
 }
 
 download_binary() {
+    if [ "$DISABLE_DOWNLOAD" = "true" ]; then
+        >&2 echo "Error: Agent download is disabled in this build"
+        return 1
+    fi
+
     DOWNLOAD_URL="{{ .DownloadAmd }}"
     if is_arm; then
         DOWNLOAD_URL="{{ .DownloadArm }}"

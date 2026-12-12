@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/skevetter/devpod/pkg/config"
@@ -26,17 +27,40 @@ type BinaryManager struct {
 	logger  log.Logger
 }
 
+// agentDownload says whether devpod may download the agent from the release
+// URL when it has no local copy. A build that ships its agents next to the
+// devpod binary sets it to "false" with
+//
+//	-ldflags "-X github.com/skevetter/devpod/pkg/agent.agentDownload=false"
+//
+// so that a missing agent is an error instead of a silent switch to the
+// release binary.
+var agentDownload = "true"
+
+// AgentDownloadAllowed reports whether this build may download the agent.
+// A value that is not a boolean counts as false, so a typo in the build flag
+// never turns downloads back on.
+func AgentDownloadAllowed() bool {
+	allowed, err := strconv.ParseBool(agentDownload)
+	return err == nil && allowed
+}
+
 func NewBinaryManager(logger log.Logger, downloadURL string) *BinaryManager {
 	cachePath := filepath.Join(os.TempDir(), config.BinaryName+"-cache")
 	cache := &BinaryCache{BaseDir: cachePath}
 
+	sources := []BinarySource{
+		&InjectSource{},
+		&ExecutableDirSource{},
+		&FileCacheSource{Cache: cache},
+	}
+	if AgentDownloadAllowed() {
+		sources = append(sources, &HTTPDownloadSource{BaseURL: downloadURL, Cache: cache})
+	}
+
 	return &BinaryManager{
-		sources: []BinarySource{
-			&InjectSource{},
-			&FileCacheSource{Cache: cache},
-			&HTTPDownloadSource{BaseURL: downloadURL, Cache: cache},
-		},
-		logger: logger,
+		sources: sources,
+		logger:  logger,
 	}
 }
 
@@ -126,6 +150,43 @@ func (s *InjectSource) openCurrentExecutable() (io.ReadCloser, error) {
 		return nil, err
 	}
 	return os.Open(path) // #nosec G304
+}
+
+// ExecutableDirSource reads the agent from the directory of the running
+// devpod binary, for installs that keep devpod-linux-<arch> next to it.
+// Unlike the cache in the temp directory, it survives a reboot and always
+// matches the build of the running binary.
+type ExecutableDirSource struct {
+	// Dir overrides the directory to look in. Empty means the directory of
+	// the running executable, with symlinks resolved.
+	Dir string
+}
+
+func (s *ExecutableDirSource) GetBinary(ctx context.Context, arch string) (io.ReadCloser, error) {
+	dir, err := s.dir()
+	if err != nil {
+		return nil, err
+	}
+	return os.Open(filepath.Join(dir, config.BinaryName+"-"+osLinux+"-"+arch)) // #nosec G304
+}
+
+func (s *ExecutableDirSource) SourceName() string {
+	return "executable directory"
+}
+
+func (s *ExecutableDirSource) dir() (string, error) {
+	if s.Dir != "" {
+		return s.Dir, nil
+	}
+	path, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Dir(path), nil
 }
 
 type FileCacheSource struct {

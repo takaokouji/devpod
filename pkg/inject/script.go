@@ -15,6 +15,7 @@ func GenerateScript(script string, params *Params) (string, error) {
 		"InstallDir":      params.InstallDir(),
 		"InstallFilename": params.InstallFilename(),
 		"PreferDownload":  params.PreferDownload(),
+		"DisableDownload": params.DisableDownload(),
 		"ChmodPath":       params.ChmodPath(),
 		"DownloadBase":    params.DownloadURLs.Base,
 		"DownloadAmd":     params.DownloadURLs.Amd,
@@ -34,7 +35,10 @@ type Params struct {
 
 	ExistsCheck         string
 	PreferAgentDownload bool
-	ShouldChmodPath     bool
+	// DisableAgentDownload stops the script from downloading the agent, so
+	// it can only be streamed in over stdin.
+	DisableAgentDownload bool
+	ShouldChmodPath      bool
 }
 
 func (p *Params) InstallDir() string {
@@ -47,6 +51,10 @@ func (p *Params) InstallFilename() string {
 
 func (p *Params) PreferDownload() string {
 	return strconv.FormatBool(p.PreferAgentDownload)
+}
+
+func (p *Params) DisableDownload() string {
+	return strconv.FormatBool(p.DisableAgentDownload)
 }
 
 func (p *Params) ChmodPath() string {

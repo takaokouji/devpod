@@ -78,6 +78,7 @@ func (o *InjectOptions) ApplyDefaults() {
 	o.applyPathDefaults()
 	o.applyURLDefaults()
 	o.applyPreferDownloadDefaults()
+	o.applyDownloadPolicy()
 }
 
 func Bool(b bool) *bool {
@@ -150,7 +151,7 @@ func (o *InjectOptions) applyPreferDownloadDefaults() {
 		o.PreferDownloadFromRemoteUrl = Bool(true)
 		o.SkipVersionCheck = true
 	case version.GetVersion() == version.DevVersion:
-		o.PreferDownloadFromRemoteUrl = Bool(false)
+		o.PreferDownloadFromRemoteUrl = new(false)
 		o.SkipVersionCheck = true
 	default:
 		o.PreferDownloadFromRemoteUrl = Bool(true)
@@ -165,6 +166,14 @@ func (o *InjectOptions) applyEnvPreference(preferDownloadEnv string) {
 	}
 	o.PreferDownloadFromRemoteUrl = Bool(pref)
 	o.SkipVersionCheck = true
+}
+
+// applyDownloadPolicy stops a build that may not download the agent from
+// preferring a download over streaming its own copy.
+func (o *InjectOptions) applyDownloadPolicy() {
+	if !AgentDownloadAllowed() {
+		o.PreferDownloadFromRemoteUrl = new(false)
+	}
 }
 
 func InjectAgent(opts *InjectOptions) error {
@@ -268,12 +277,13 @@ func createBinaryLoader(ctx *injectContext) func(bool) (io.ReadCloser, error) {
 func buildScriptParams(ctx *injectContext) *inject.Params {
 	opts := ctx.opts
 	return &inject.Params{
-		Command:             opts.Command,
-		AgentRemotePath:     opts.RemoteAgentPath,
-		DownloadURLs:        inject.NewDownloadURLs(opts.DownloadURL),
-		ExistsCheck:         ctx.vc.buildExistsCheck(opts.RemoteAgentPath),
-		PreferAgentDownload: *opts.PreferDownloadFromRemoteUrl,
-		ShouldChmodPath:     true,
+		Command:              opts.Command,
+		AgentRemotePath:      opts.RemoteAgentPath,
+		DownloadURLs:         inject.NewDownloadURLs(opts.DownloadURL),
+		ExistsCheck:          ctx.vc.buildExistsCheck(opts.RemoteAgentPath),
+		PreferAgentDownload:  *opts.PreferDownloadFromRemoteUrl,
+		DisableAgentDownload: !AgentDownloadAllowed(),
+		ShouldChmodPath:      true,
 	}
 }
 
